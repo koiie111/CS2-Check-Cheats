@@ -8,10 +8,11 @@ const copy = {
       sent: 'Контакт отправлен', done: 'Проверка завершена', start: '!check · Вызов', finish: '!uncheck · Завершение'
     },
     heading: 'Вас вызвали на проверку',
-    instruction: 'Напишите в чат свой ник или ссылку на встречу.',
+    instruction: 'Выберите сервис и отправьте ник или ссылку в чат.',
+    usernameHint: 'Допишите свой ник в чате.', linkHint: 'Вставьте ссылку на встречу в чат.',
     invalid: 'После !contact укажите ник или ссылку.',
     command: '!contact @ваш_ник',
-    services: 'Telegram, Discord, Google Meet, Яндекс Телемост или другой сервис.',
+    services: 'Сервисы для связи', telemost: 'Яндекс Телемост', other: 'Другой сервис', empty: 'Нет игроков на проверке.',
     warning: 'При выходе или пропуске срока — бан',
     expired: 'Время вышло',
     start: 'Кого вызвать на проверку?', finish: 'Чью проверку завершить?',
@@ -33,10 +34,11 @@ const copy = {
       sent: 'Contact sent', done: 'Check complete', start: '!check · Start', finish: '!uncheck · Finish'
     },
     heading: 'You’ve been called for a check',
-    instruction: 'Enter your username or meeting link in chat.',
+    instruction: 'Choose a service and send your username or link in chat.',
+    usernameHint: 'Add your username in chat.', linkHint: 'Paste your meeting link into chat.',
     invalid: 'Add a username or meeting link after !contact.',
     command: '!contact @your_name',
-    services: 'Telegram, Discord, Google Meet, Yandex Telemost, or another service.',
+    services: 'Contact services', telemost: 'Yandex Telemost', other: 'Other service', empty: 'No players are being checked.',
     warning: 'Leaving or missing the deadline results in a ban',
     expired: 'Time is up',
     start: 'Who should be checked?', finish: 'Whose check should end?',
@@ -67,6 +69,13 @@ const scenarios = {
   player: ['waiting', 'urgent', 'invalid', 'sent', 'done'],
   admin: ['start', 'finish']
 };
+const serviceOptions = [
+  { title: 'Telegram', prefix: 'Telegram', hint: 'usernameHint' },
+  { title: 'Discord', prefix: 'Discord', hint: 'usernameHint' },
+  { title: 'Google Meet', prefix: 'Google Meet', hint: 'linkHint' },
+  { key: 'telemost', prefix: 'Яндекс Телемост', hint: 'linkHint' },
+  { key: 'other', prefix: '', hint: 'invalid' }
+];
 const pageSize = 6;
 let language = 'ru';
 let role = 'player';
@@ -77,6 +86,7 @@ let remaining = 119;
 let countdown;
 let hideNotice;
 let contactExample = '';
+let selectedService = null;
 
 const t = () => copy[language];
 const label = (id, value) => { get(id).textContent = value; };
@@ -130,6 +140,32 @@ function showNotice(message) {
   hideNotice = setTimeout(() => { card.hidden = true; }, 3000);
 }
 
+function renderServices() {
+  const group = get('services');
+  group.setAttribute('aria-label', t().services);
+  group.replaceChildren(...serviceOptions.map(service => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'button service';
+    button.textContent = service.title || t()[service.key];
+    button.setAttribute('aria-pressed', 'false');
+    button.addEventListener('click', () => {
+      selectedService = service;
+      for (const option of group.children) option.setAttribute('aria-pressed', String(option === button));
+      label('instruction', t()[service.hint]);
+      get('instruction').classList.remove('invalid');
+      get('chat-toggle').checked = true;
+      get('chat').hidden = false;
+      const message = get('message');
+      const prefix = service.key === 'telemost' ? t().telemost : service.prefix;
+      message.value = prefix ? '!contact ' + prefix + ' ' : '!contact ';
+      message.focus();
+      message.setSelectionRange(message.value.length, message.value.length);
+    });
+    return button;
+  }));
+}
+
 function startPlayer() {
   const card = get('player-card');
   if (scenario === 'sent' || scenario === 'done') {
@@ -145,7 +181,7 @@ function startPlayer() {
   label('instruction', scenario === 'invalid' ? t().invalid : t().instruction);
   get('instruction').classList.toggle('invalid', scenario === 'invalid');
   label('command', t().command);
-  label('services', t().services);
+  renderServices();
   label('warning', t().warning);
   renderClock();
   countdown = setInterval(() => {
@@ -162,19 +198,23 @@ function privateReply(message) {
 
 function renderAdmin() {
   const finishing = scenario === 'finish';
+  const candidates = finishing ? roster.filter(player => player.status) : roster;
+  const pageCount = Math.ceil(candidates.length / pageSize);
+  const empty = candidates.length === 0;
+  pageIndex = Math.min(pageIndex, Math.max(0, pageCount - 1));
   label('admin-title', target ? (finishing ? t().confirmFinish : t().confirmStart) : t()[scenario]);
   get('confirmation').hidden = !target;
   get('players').hidden = Boolean(target);
-  get('pagination').hidden = Boolean(target);
+  get('pagination').hidden = Boolean(target) || pageCount <= 1;
+  get('empty').hidden = Boolean(target) || !empty;
+  label('empty', t().empty);
   if (target) {
     label('target', target.name);
     label('confirm', finishing ? t().actionFinish : t().actionStart);
     get('confirm').focus();
     return;
   }
-  const ordered = finishing ? [...roster].sort((a, b) => Number(Boolean(b.status)) - Number(Boolean(a.status))) : roster;
-  const pageCount = Math.ceil(ordered.length / pageSize);
-  const rows = ordered.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize).map(player => {
+  const rows = candidates.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize).map(player => {
     const row = document.createElement('li');
     const button = document.createElement('button');
     const name = document.createElement('span');
@@ -204,6 +244,7 @@ function replay() {
   get('player-card').hidden = true;
   get('admin-card').hidden = role !== 'admin';
   get('message').value = '';
+  selectedService = null;
   label('guide', role === 'player' ? t().playerGuide : t().adminGuide);
   if (role === 'player') {
     startPlayer();
@@ -211,7 +252,7 @@ function replay() {
     pageIndex = 0;
     target = null;
     renderAdmin();
-    if (scenario === 'finish') {
+    if (scenario === 'finish' && roster.find(player => player.name === 'moonrise').status === 'sent') {
       privateReply(t().contactFrom + ' moonrise: ' + (contactExample || 'Telegram @moonrise_demo'));
     }
   }
@@ -249,7 +290,9 @@ get('chat').addEventListener('submit', event => {
     privateReply(t().allowed);
     return;
   }
-  if (!match[1]) {
+  const selectedPrefix = selectedService?.key === 'telemost' ? t().telemost : selectedService?.prefix;
+  if (!match[1] || (selectedPrefix && match[1] === selectedPrefix)) {
+    if (selectedService) get('message').value = selectedPrefix ? '!contact ' + selectedPrefix + ' ' : '!contact ';
     if (!get('instructions').hidden && !get('player-card').hidden) {
       label('instruction', t().invalid);
       get('instruction').classList.add('invalid');
@@ -272,7 +315,9 @@ get('back').addEventListener('click', () => {
 get('previous').addEventListener('click', () => { pageIndex -= 1; renderAdmin(); });
 get('next').addEventListener('click', () => { pageIndex += 1; renderAdmin(); });
 get('confirm').addEventListener('click', () => {
-  privateReply((scenario === 'finish' ? t().finished : t().started) + ' «' + target.name + '»');
+  const finishing = scenario === 'finish';
+  target.status = finishing ? undefined : 'waiting';
+  privateReply((finishing ? t().finished : t().started) + ' «' + target.name + '»');
   closeAdmin();
 });
 document.addEventListener('keydown', event => {

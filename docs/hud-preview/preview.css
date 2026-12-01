@@ -116,7 +116,10 @@ p { margin: 0; }
 #instruction { margin: 13px 0 9px; font-size: 18px; }
 #instruction.invalid { color: var(--amber); }
 #command { display: block; padding: 10px 12px; border-radius: 8px; border: 1px solid #475347; background: #222b26; color: var(--lime); font-size: 20px; font-weight: bold; }
-.services { margin-top: 10px; color: var(--muted); font-size: 15px; line-height: 1.3; }
+.services { display: flex; flex-wrap: wrap; gap: 7px; margin: 11px 0; pointer-events: auto; }
+.service { font-size: 14px; padding: 6px 10px; }
+.service[aria-pressed="true"] { color: var(--lime); background: #2a352b; border-color: #8da47c; }
+.empty { margin-top: 18px; color: var(--muted); }
 .warning { border-top: 1px solid #373f40; margin-top: 13px; padding-top: 10px; color: var(--amber); font-size: 15px; }
 .notice { width: max-content; max-width: 500px; padding: 17px 24px; }
 .notice h1 { font-size: 23px; color: var(--lime); }
