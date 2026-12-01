@@ -28,10 +28,18 @@ namespace CheckCheatsPlugin
             public int LastShown { get; set; } = Duration;
         }
 
+        private sealed record SuccessNotice(CCSPlayerController Player, string Message, double StartedAt)
+        {
+            public double NextRefreshAt { get; set; } = StartedAt + SuccessRefreshInterval;
+            public double LastRefreshAt => StartedAt + 2;
+        }
+
+        private const double SuccessRefreshInterval = 0.25;
         private const int ServerShutdownDisconnectReason = 1; // NETWORK_DISCONNECT_SHUTDOWN
 
         private readonly Dictionary<uint, CheckSession> _checks = new();
         private readonly Dictionary<uint, CCSPlayerController> _contactAdmins = new();
+        private readonly Dictionary<uint, SuccessNotice> _successNotices = new();
         private readonly List<KeyValuePair<uint, CheckSession>> _timerBatch = new();
         private CSTimers.Timer? _checkTimer;
         private bool _processingChecks;
@@ -152,6 +160,7 @@ namespace CheckCheatsPlugin
         {
             _checks.Clear();
             _contactAdmins.Clear();
+            _successNotices.Clear();
             StopCheckTimer();
         }
 
@@ -172,9 +181,15 @@ namespace CheckCheatsPlugin
         {
             if (!player.IsValid) return;
 
-            _checks.Remove(player.EntityHandle.Raw);
-            if (!_processingChecks && _checks.Count == 0) StopCheckTimer();
-            player.PrintToCenterHtml(_config.SuccessMessage, 3);
+            uint handle = player.EntityHandle.Raw;
+            _checks.Remove(handle);
+            string message = _config.SuccessMessage;
+
+            // CS2 can replace a one-shot notice with its own HUD. Refresh during the first two
+            // seconds and let the last one-second event expire naturally.
+            _successNotices[handle] = new SuccessNotice(player, message, Server.TickedTime);
+            EnsureCheckTimer();
+            player.PrintToCenterHtml(message, 1);
         }
 
         [RequiresPermissions("@admin/check")]
@@ -198,13 +213,14 @@ namespace CheckCheatsPlugin
             uint handle = player.EntityHandle.Raw;
             _checks.Remove(handle, out var check);
             _contactAdmins.Remove(handle);
+            _successNotices.Remove(handle);
             foreach (var entry in _contactAdmins)
             {
                 if (entry.Value.EntityHandle.Raw == handle)
                     _contactAdmins.Remove(entry.Key);
             }
 
-            if (!_processingChecks && _checks.Count == 0) StopCheckTimer();
+            StopTimerIfIdle();
             // A map transition can fire player_disconnect before OnMapEnd.
             if (check is { IsBot: false } && disconnectEvent.Reason != ServerShutdownDisconnectReason)
                 BanPlayer(check.SteamId);
@@ -218,9 +234,10 @@ namespace CheckCheatsPlugin
             player.ChangeTeam(CsTeam.Spectator);
             uint handle = player.EntityHandle.Raw;
             int duration = _config.CheckDuration;
+            _successNotices.Remove(handle);
             _checks[handle] = new CheckSession(player, player.SteamID, player.IsBot, duration, Server.TickedTime + duration);
             _contactAdmins[handle] = admin;
-            _checkTimer ??= AddTimer(0.1f, ProcessChecks, CSTimers.TimerFlags.REPEAT | CSTimers.TimerFlags.STOP_ON_MAPCHANGE);
+            EnsureCheckTimer();
 
             string webhookUrl = _config.DiscordWebhookUrl;
             if (!_config.EnableDiscordLogging || string.IsNullOrEmpty(webhookUrl)) return;
@@ -246,9 +263,9 @@ namespace CheckCheatsPlugin
 
             uint handle = player.EntityHandle.Raw;
             _checks.Remove(handle);
-            if (!_processingChecks && _checks.Count == 0) StopCheckTimer();
+            StopTimerIfIdle();
 
-            // Let the last one-second message expire without overwriting another plugin's HUD.
+            // Let the last message expire without overwriting another plugin's HUD.
             if (_contactAdmins.TryGetValue(handle, out var admin) && admin.IsValid)
             {
                 string message = _config.AdminMessageFormat
@@ -296,14 +313,34 @@ namespace CheckCheatsPlugin
 
                     check.LastShown = remaining;
                     string message = _config.CountdownMessageFormat.Replace("{remainingTime}", remaining.ToString());
-                    check.Player.PrintToCenterHtml(message, 1);
+                    // Overlap consecutive updates to cover game-frame and network jitter.
+                    check.Player.PrintToCenterHtml(message, 2);
+                }
+
+                // Dictionary.Remove preserves its enumerator on the plugin's .NET runtime.
+                foreach (var (handle, notice) in _successNotices)
+                {
+                    if (now < notice.NextRefreshAt) continue;
+
+                    if (!notice.Player.IsValid || now >= notice.LastRefreshAt + 1)
+                    {
+                        _successNotices.Remove(handle);
+                        continue;
+                    }
+
+                    if (now >= notice.LastRefreshAt)
+                        _successNotices.Remove(handle);
+                    else
+                        notice.NextRefreshAt = Math.Min(now + SuccessRefreshInterval, notice.LastRefreshAt);
+
+                    notice.Player.PrintToCenterHtml(notice.Message, 1);
                 }
             }
             finally
             {
                 _timerBatch.Clear();
                 _processingChecks = false;
-                if (_checks.Count == 0) StopCheckTimer();
+                StopTimerIfIdle();
             }
         }
 
@@ -311,6 +348,7 @@ namespace CheckCheatsPlugin
         {
             _checks.Clear();
             _contactAdmins.Clear();
+            _successNotices.Clear();
 
             // STOP_ON_MAPCHANGE delegates native removal to CounterStrikeSharp.
             if (_checkTimer is { } timer)
@@ -318,6 +356,17 @@ namespace CheckCheatsPlugin
                 _checkTimer = null;
                 Timers.Remove(timer);
             }
+        }
+
+        private void EnsureCheckTimer()
+        {
+            _checkTimer ??= AddTimer(0.1f, ProcessChecks, CSTimers.TimerFlags.REPEAT | CSTimers.TimerFlags.STOP_ON_MAPCHANGE);
+        }
+
+        private void StopTimerIfIdle()
+        {
+            if (!_processingChecks && _checks.Count == 0 && _successNotices.Count == 0)
+                StopCheckTimer();
         }
 
         private void StopCheckTimer()
