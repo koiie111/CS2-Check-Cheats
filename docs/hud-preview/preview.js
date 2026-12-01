@@ -24,6 +24,8 @@ const copy = {
     previous: 'Назад', next: 'Дальше', back: 'К списку', page: 'Страница',
     playerGuide: 'Попробуйте !contact в чате. Контакт никуда не отправляется.',
     adminGuide: 'Выберите игрока и подтвердите действие.',
+    sentNotice: 'Контакт отправлен, ожидайте вызова в указанном сервисе',
+    serviceLabel: 'Сервис', contactLabel: 'Контакт',
     contactFrom: 'Контакт от игрока', allowed: 'Попробуйте команду !contact.'
   },
   en: {
@@ -50,13 +52,15 @@ const copy = {
     previous: 'Previous', next: 'Next', back: 'Back to list', page: 'Page',
     playerGuide: 'Try !contact in chat. Your contact stays in this preview.',
     adminGuide: 'Choose a player and confirm the action.',
+    sentNotice: 'Contact sent. Wait for a call on the service you chose.',
+    serviceLabel: 'Service', contactLabel: 'Contact',
     contactFrom: 'Contact from', allowed: 'Try the !contact command.'
   }
 };
 
 const roster = [
   { name: 'nightfall', status: 'waiting' },
-  { name: 'moonrise', status: 'sent' },
+  { name: 'moonrise', status: 'sent', contact: { service: 'Telegram', value: '@moonrise_demo' } },
   { name: 'pixelwave' },
   { name: 'TwentyOneCharactersAndAnotherVeryLongNickname' },
   { name: 'sova' },
@@ -85,7 +89,7 @@ let target = null;
 let remaining = 119;
 let countdown;
 let hideNotice;
-let contactExample = '';
+const previewPlayer = roster[0];
 let selectedService = null;
 
 const t = () => copy[language];
@@ -103,7 +107,8 @@ function localize() {
     'preview-label': 'preview', 'role-label': 'role', 'scene-label': 'scene',
     'language-label': 'language', 'size-label': 'resolution', restart: 'restart',
     'chat-label': 'chat', 'chat-toggle-label': 'chatToggle', send: 'send',
-    previous: 'previous', next: 'next', back: 'back'
+    previous: 'previous', next: 'next', back: 'back',
+    'service-label': 'serviceLabel', 'contact-label': 'contactLabel'
   };
   Object.entries(labels).forEach(([id, key]) => label(id, t()[key]));
   get('role').options[0].textContent = t().player;
@@ -128,7 +133,7 @@ function renderClock() {
   get('clock').classList.toggle('urgent', remaining <= 15);
 }
 
-function showNotice(message) {
+function showNotice(message, persistent = false) {
   clearInterval(countdown);
   clearTimeout(hideNotice);
   const card = get('player-card');
@@ -137,7 +142,7 @@ function showNotice(message) {
   get('instructions').hidden = true;
   get('clock').hidden = true;
   label('player-title', message);
-  hideNotice = setTimeout(() => { card.hidden = true; }, 3000);
+  if (!persistent) hideNotice = setTimeout(() => { card.hidden = true; }, 3000);
 }
 
 function renderServices() {
@@ -169,7 +174,8 @@ function renderServices() {
 function startPlayer() {
   const card = get('player-card');
   if (scenario === 'sent' || scenario === 'done') {
-    showNotice(t().scenes[scenario]);
+    const sent = scenario === 'sent';
+    showNotice(sent ? t().sentNotice : t().scenes.done, sent);
     return;
   }
   remaining = scenario === 'urgent' ? 15 : 119;
@@ -210,6 +216,12 @@ function renderAdmin() {
   label('empty', t().empty);
   if (target) {
     label('target', target.name);
+    const contact = finishing ? target.contact : null;
+    get('target-contact').hidden = !contact;
+    if (contact) {
+      label('target-service', contact.service || t().other);
+      label('target-value', contact.value);
+    }
     label('confirm', finishing ? t().actionFinish : t().actionStart);
     get('confirm').focus();
     return;
@@ -252,8 +264,10 @@ function replay() {
     pageIndex = 0;
     target = null;
     renderAdmin();
-    if (scenario === 'finish' && roster.find(player => player.name === 'moonrise').status === 'sent') {
-      privateReply(t().contactFrom + ' moonrise: ' + (contactExample || 'Telegram @moonrise_demo'));
+    const sender = previewPlayer.contact ? previewPlayer : roster.find(player => player.contact);
+    if (sender) {
+      const { service, value } = sender.contact;
+      privateReply(t().contactFrom + ' ' + sender.name + ' · ' + (service || t().other) + ' · ' + value);
     }
   }
 }
@@ -265,7 +279,9 @@ function closeAdmin() {
 
 get('role').addEventListener('change', event => {
   role = event.target.value;
-  scenario = scenarios[role][0];
+  scenario = role === 'player'
+    ? (previewPlayer.finished ? 'done' : previewPlayer.contact ? 'sent' : 'waiting')
+    : 'start';
   setOptions();
   replay();
 });
@@ -301,8 +317,16 @@ get('chat').addEventListener('submit', event => {
     }
     return;
   }
-  contactExample = match[1];
-  showNotice(t().scenes.sent);
+  const value = match[1].trim();
+  const candidates = serviceOptions.flatMap(service => service.key === 'telemost'
+    ? [copy.ru.telemost, copy.en.telemost]
+    : service.prefix ? [service.prefix] : []);
+  const service = candidates.find(name => value.toLowerCase().startsWith(name.toLowerCase() + ' '));
+  previewPlayer.status = 'sent';
+  previewPlayer.contact = { service, value: service ? value.slice(service.length).trim() : value };
+  scenario = 'sent';
+  get('scene').value = scenario;
+  showNotice(t().sentNotice, true);
 });
 get('close').addEventListener('click', closeAdmin);
 get('back').addEventListener('click', () => {
@@ -317,6 +341,9 @@ get('next').addEventListener('click', () => { pageIndex += 1; renderAdmin(); });
 get('confirm').addEventListener('click', () => {
   const finishing = scenario === 'finish';
   target.status = finishing ? undefined : 'waiting';
+  delete target.contact;
+  if (finishing && target === previewPlayer) previewPlayer.finished = true;
+  if (!finishing && target === previewPlayer) previewPlayer.finished = false;
   privateReply((finishing ? t().finished : t().started) + ' «' + target.name + '»');
   closeAdmin();
 });

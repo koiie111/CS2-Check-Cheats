@@ -157,3 +157,16 @@ p { margin: 0; }
 .preview-footer label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
 input[type=checkbox] { accent-color: var(--lime); }
 .game:has(.admin:not([hidden])) .private-reply { max-width: 278px; }
+
+.contact-details {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 18px;
+  margin: 0 0 16px;
+  padding: 12px;
+  border: 1px solid #4b6040;
+  border-radius: 8px;
+  background: #222b26;
+}
+.contact-details dt { color: var(--muted); }
+.contact-details dd { margin: 0; overflow-wrap: anywhere; }
