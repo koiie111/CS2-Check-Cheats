@@ -28,6 +28,8 @@ namespace CheckCheatsPlugin
             public int LastShown { get; set; } = Duration;
         }
 
+        private const int ServerShutdownDisconnectReason = 1; // NETWORK_DISCONNECT_SHUTDOWN
+
         private readonly Dictionary<uint, CheckSession> _checks = new();
         private readonly Dictionary<uint, CCSPlayerController> _contactAdmins = new();
         private readonly List<KeyValuePair<uint, CheckSession>> _timerBatch = new();
@@ -203,7 +205,9 @@ namespace CheckCheatsPlugin
             }
 
             if (!_processingChecks && _checks.Count == 0) StopCheckTimer();
-            if (check is { IsBot: false }) BanPlayer(check.SteamId);
+            // A map transition can fire player_disconnect before OnMapEnd.
+            if (check is { IsBot: false } && disconnectEvent.Reason != ServerShutdownDisconnectReason)
+                BanPlayer(check.SteamId);
             return HookResult.Continue;
         }
 
