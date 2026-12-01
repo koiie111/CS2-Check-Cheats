@@ -16,8 +16,9 @@
           <Button id="service_3" class="Button Service"><Label id="service_3_label" class="ButtonLabel" text="{s:text}" hittest="false" /></Button>
           <Button id="service_4" class="Button Service"><Label id="service_4_label" class="ButtonLabel" text="{s:text}" hittest="false" /></Button>
         </Panel>
+        <Label id="chat_hint" class="ChatHint Hidden" text="{s:text}" hittest="false" />
         <Label id="warning" class="Warning" text="{s:text}" hittest="false" />
-        <Button id="release" class="Button Release"><Label id="release_label" class="ButtonLabel" text="{s:text}" hittest="false" /></Button>
+        <Button id="release" class="Button Release Hidden"><Label id="release_label" class="ButtonLabel" text="{s:text}" hittest="false" /></Button>
       </Panel>
     </Panel>
   </Panel>

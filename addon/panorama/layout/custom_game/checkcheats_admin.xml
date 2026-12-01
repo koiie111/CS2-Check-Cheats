@@ -1,34 +1,42 @@
 <root>
   <styles><include src="s2r://panorama/styles/custom_game/checkcheats.vcss_c" /></styles>
   <Panel class="Outer" hittest="false">
-    <Panel id="admin_card" class="Card AdminCard" hittest="false">
-      <Panel class="AdminHeader" hittest="false">
-        <Label id="admin_title" class="AdminTitle" text="{s:text}" hittest="false" />
-        <Button id="close" class="Button Close"><Label class="ButtonLabel" text="×" hittest="false" /></Button>
-      </Panel>
-      <Panel id="admin_list" class="AdminBody" hittest="false">
-        <Button id="row_0" class="Button PlayerRow Hidden"><Label id="row_0_name" class="PlayerName" text="{s:text}" hittest="false" /> <Label id="row_0_status" class="Status" text="{s:text}" hittest="false" /></Button>
-        <Button id="row_1" class="Button PlayerRow Hidden"><Label id="row_1_name" class="PlayerName" text="{s:text}" hittest="false" /> <Label id="row_1_status" class="Status" text="{s:text}" hittest="false" /></Button>
-        <Button id="row_2" class="Button PlayerRow Hidden"><Label id="row_2_name" class="PlayerName" text="{s:text}" hittest="false" /> <Label id="row_2_status" class="Status" text="{s:text}" hittest="false" /></Button>
-        <Button id="row_3" class="Button PlayerRow Hidden"><Label id="row_3_name" class="PlayerName" text="{s:text}" hittest="false" /> <Label id="row_3_status" class="Status" text="{s:text}" hittest="false" /></Button>
-        <Button id="row_4" class="Button PlayerRow Hidden"><Label id="row_4_name" class="PlayerName" text="{s:text}" hittest="false" /> <Label id="row_4_status" class="Status" text="{s:text}" hittest="false" /></Button>
-        <Button id="row_5" class="Button PlayerRow Hidden"><Label id="row_5_name" class="PlayerName" text="{s:text}" hittest="false" /> <Label id="row_5_status" class="Status" text="{s:text}" hittest="false" /></Button>
-        <Label id="empty_label" class="Empty Hidden" text="{s:text}" hittest="false" />
-        <Panel id="pagination" class="Navigation" hittest="false">
-          <Button id="previous" class="Button Left"><Label id="previous_label" class="ButtonLabel" text="{s:text}" hittest="false" /></Button>
-          <Label id="page_info" class="PageInfo" text="{s:text}" hittest="false" />
-          <Button id="next" class="Button Right"><Label id="next_label" class="ButtonLabel" text="{s:text}" hittest="false" /></Button>
+    <Panel id="admin_overlay" class="AdminOverlay" hittest="false">
+      <Panel id="admin_card" class="Card AdminCard" hittest="false">
+        <Panel class="AdminHeader" hittest="false">
+          <Label id="admin_title" class="AdminTitle" text="{s:text}" hittest="false" />
+          <Button id="close" class="Button Close"><Label class="ButtonLabel" text="×" hittest="false" /></Button>
         </Panel>
-      </Panel>
-      <Panel id="admin_confirm" class="AdminBody Hidden" hittest="false">
-        <Label id="target" class="Target" text="{s:text}" hittest="false" />
-        <Panel id="contact_details" class="Details Hidden" hittest="false">
-          <Label id="target_service" class="Detail" text="{s:text}" hittest="false" />
-          <Label id="target_contact" class="Detail" text="{s:text}" hittest="false" />
+        <Panel id="admin_list" class="AdminBody" hittest="false">
+          <Button id="row_0" class="Button PlayerRow Hidden"><Label id="row_0_name" class="PlayerName" text="{s:text}" hittest="false" /> <Label id="row_0_status" class="Status" text="{s:text}" hittest="false" /></Button>
+          <Button id="row_1" class="Button PlayerRow Hidden"><Label id="row_1_name" class="PlayerName" text="{s:text}" hittest="false" /> <Label id="row_1_status" class="Status" text="{s:text}" hittest="false" /></Button>
+          <Button id="row_2" class="Button PlayerRow Hidden"><Label id="row_2_name" class="PlayerName" text="{s:text}" hittest="false" /> <Label id="row_2_status" class="Status" text="{s:text}" hittest="false" /></Button>
+          <Button id="row_3" class="Button PlayerRow Hidden"><Label id="row_3_name" class="PlayerName" text="{s:text}" hittest="false" /> <Label id="row_3_status" class="Status" text="{s:text}" hittest="false" /></Button>
+          <Button id="row_4" class="Button PlayerRow Hidden"><Label id="row_4_name" class="PlayerName" text="{s:text}" hittest="false" /> <Label id="row_4_status" class="Status" text="{s:text}" hittest="false" /></Button>
+          <Button id="row_5" class="Button PlayerRow Hidden"><Label id="row_5_name" class="PlayerName" text="{s:text}" hittest="false" /> <Label id="row_5_status" class="Status" text="{s:text}" hittest="false" /></Button>
+          <Label id="empty_label" class="Empty Hidden" text="{s:text}" hittest="false" />
+          <Panel id="pagination" class="Navigation" hittest="false">
+            <Button id="previous" class="Button Left"><Label id="previous_label" class="ButtonLabel" text="{s:text}" hittest="false" /></Button>
+            <Label id="page_info" class="PageInfo" text="{s:text}" hittest="false" />
+            <Button id="next" class="Button Right"><Label id="next_label" class="ButtonLabel" text="{s:text}" hittest="false" /></Button>
+          </Panel>
         </Panel>
-        <Panel class="Navigation" hittest="false">
-          <Button id="back" class="Button Left"><Label id="back_label" class="ButtonLabel" text="{s:text}" hittest="false" /></Button>
-          <Button id="confirm" class="Button Right Primary"><Label id="confirm_label" class="ButtonLabel" text="{s:text}" hittest="false" /></Button>
+        <Panel id="admin_confirm" class="AdminBody Hidden" hittest="false">
+          <Label id="target" class="Target" text="{s:text}" hittest="false" />
+          <Panel id="contact_details" class="Details Hidden" hittest="false">
+            <Panel class="DetailRow" hittest="false">
+              <Label id="service_label" class="DetailLabel" text="{s:text}" hittest="false" />
+              <Label id="target_service" class="DetailValue" text="{s:text}" hittest="false" />
+            </Panel>
+            <Panel class="DetailRow ContactRow" hittest="false">
+              <Label id="contact_label" class="DetailLabel" text="{s:text}" hittest="false" />
+              <Label id="target_contact" class="DetailValue ContactValue" text="{s:text}" hittest="false" />
+            </Panel>
+          </Panel>
+          <Panel class="Navigation" hittest="false">
+            <Button id="back" class="Button Left"><Label id="back_label" class="ButtonLabel" text="{s:text}" hittest="false" /></Button>
+            <Button id="confirm" class="Button Right Primary"><Label id="confirm_label" class="ButtonLabel" text="{s:text}" hittest="false" /></Button>
+          </Panel>
         </Panel>
       </Panel>
     </Panel>

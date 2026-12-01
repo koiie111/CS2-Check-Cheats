@@ -30,6 +30,7 @@ public partial class CheckCheatsPlugin
     private static string L(string ru, string en) => Russian ? ru : en;
     private static uint Identity(CCSPlayerController player) => player.EntityHandle.Raw;
     private static string SentNotice => L("Контакт отправлен, ожидайте вызова в указанном сервисе", "Contact sent. Wait for a call on the service you chose.");
+    private static string MissingContact => L("После !contact укажите ник или ссылку.", "Add a username or meeting link after !contact.");
     private static string CompletedNotice => L("Проверка завершена", "Check complete");
     private static string ServiceName(string? service) => service switch
     {
@@ -119,7 +120,13 @@ public partial class CheckCheatsPlugin
     private void SubmitContact(CCSPlayerController player, string input)
     {
         uint handle = Identity(player);
-        if (!_contactAdmins.TryGetValue(handle, out var admin) || !admin.IsValid) return;
+        if (!_contactAdmins.TryGetValue(handle, out var admin) || !admin.IsValid)
+        {
+            player.PrintToChat(L("У вас нет открытой проверки.", "You have no open check."));
+            return;
+        }
+        _checks.TryGetValue(handle, out var check);
+        if (check is not null && Server.TickedTime >= check.Deadline) return;
         string value = Clean(input, 220);
         _services.TryGetValue(handle, out var service);
         foreach (var name in Services.Append("Yandex Telemost"))
@@ -133,8 +140,15 @@ public partial class CheckCheatsPlugin
         if (value.Length == 0)
         {
             player.PrintToChat(ReplaceColorPlaceholders(_config.ErrorMessage));
-            if (_playerHud.For(player) is { } hud && _checks.ContainsKey(handle))
-                Text(hud, player, "instruction", L("После !contact укажите ник или ссылку.", "Add a username or meeting link after !contact."));
+            if (check is not null)
+            {
+                check.ContactMissing = true;
+                if (_playerHud.For(player) is { } hud && ReferenceEquals(check.Hud, hud))
+                {
+                    Text(hud, player, "instruction", MissingContact);
+                    Class(hud, player, "instruction", "Invalid", true);
+                }
+            }
             return;
         }
 
@@ -153,7 +167,7 @@ public partial class CheckCheatsPlugin
         _checks.Remove(handle);
         ReleasePlayerInput(player);
         if (!DrawNotice(player, SentNotice)) player.PrintToChat(SentNotice);
-        RefreshUncheckMenus();
+        RefreshAdminMenus();
         StopTimerIfIdle();
     }
 
@@ -164,15 +178,19 @@ public partial class CheckCheatsPlugin
         Text(hud, player, "player_title", L("Вас вызвали на проверку", "You’ve been called for a check"));
         uint handle = Identity(player);
         _services.TryGetValue(handle, out var service);
-        Text(hud, player, "instruction", service is null
+        check.Hud = hud;
+        Text(hud, player, "instruction", check.ContactMissing ? MissingContact : service is null
             ? L("Выберите сервис и отправьте ник или ссылку в чат.", "Choose a service and send your username or link in chat.")
             : ServiceInstruction(service));
+        Class(hud, player, "instruction", "Invalid", check.ContactMissing);
         Text(hud, player, "command", service is null ? L("!contact @ваш_ник", "!contact @your_name") : ContactExample(service));
         Text(hud, player, "warning", _config.HudBanWarning);
         Class(hud, player, "warning", "Hidden", string.IsNullOrWhiteSpace(_config.HudBanWarning));
         Text(hud, player, "service_3_label", ServiceName(Services[3]));
         Text(hud, player, "service_4_label", ServiceName(Services[4]));
         Text(hud, player, "release_label", L("Ввести в чат", "Use chat"));
+        Text(hud, player, "chat_hint", L("Откройте игровой чат · Сменить сервис: !checkservice",
+            "Open game chat · Change service: !checkservice"));
         Class(hud, player, "player_card", "Notice", false);
         Class(hud, player, "player_card", "Show", true);
         for (int i = 0; i < Services.Length; i++)
@@ -181,7 +199,9 @@ public partial class CheckCheatsPlugin
         Class(hud, player, "clock", "Urgent", remaining <= 15);
         if (offerCursor && CanCapture(hud, player))
             hud.SetInputCaptureEnabled(player, true);
-        Class(hud, player, "release", "Hidden", !hud.IsInputCaptureEnabled(player));
+        bool capturing = hud.IsInputCaptureEnabled(player);
+        Class(hud, player, "release", "Hidden", !capturing);
+        Class(hud, player, "chat_hint", "Hidden", capturing);
         return true;
     }
 
@@ -208,6 +228,7 @@ public partial class CheckCheatsPlugin
         if (_playerHud.For(player) is not { } hud || !hud.IsInputCaptureEnabled(player)) return;
         hud.SetInputCaptureEnabled(player, false);
         Class(hud, player, "release", "Hidden", true);
+        Class(hud, player, "chat_hint", "Hidden", false);
     }
 
     private void ClearPlayerHud(CCSPlayerController player)
@@ -224,18 +245,18 @@ public partial class CheckCheatsPlugin
         if (_reviewPlayers.Remove(handle, out var player))
         {
             ClearPlayerHud(player);
-            RefreshUncheckMenus();
+            RefreshAdminMenus();
         }
     }
 
     private static string ContactExample(string service) =>
         service == "Other" ? L("!contact ник или ссылка", "!contact username or link")
         : "!contact " + ServiceName(service) + (service is "Google Meet" or "Яндекс Телемост"
-            ? L(" ссылка", " meeting_link") : " @nickname");
+            ? L(" ссылка", " meeting_link") : L(" @ваш_ник", " @your_name"));
 
     private static string ServiceInstruction(string service) => service is "Google Meet" or "Яндекс Телемост"
-        ? L("Вставьте ссылку на встречу после !contact.", "Paste your meeting link after !contact.")
-        : L("Укажите контакт после !contact.", "Enter your contact after !contact.");
+        ? L("Подставьте ссылку на встречу и отправьте команду в чат.", "Add your meeting link and send the command in chat.")
+        : L("Подставьте свой контакт и отправьте команду в чат.", "Add your contact and send the command in chat.");
 
     private void RestorePlayerHud()
     {
@@ -260,11 +281,10 @@ public partial class CheckCheatsPlugin
         player.IsValid && AdminManager.PlayerHasPermissions(player, finishing ? "@admin/uncheck" : "@admin/check");
 
     private bool CanTarget(CCSPlayerController player, bool finishing) =>
-        player.IsValid && (!finishing || _reviewPlayers.ContainsKey(Identity(player)));
+        player.IsValid && _reviewPlayers.ContainsKey(Identity(player)) == finishing;
 
     private IEnumerable<CCSPlayerController> Candidates(bool finishing) =>
-        finishing ? _reviewPlayers.Values.Where(player => CanTarget(player, true))
-            .OrderBy(player => _contacts.ContainsKey(Identity(player))) : Utilities.GetPlayers();
+        finishing ? _reviewPlayers.Values.Where(player => player.IsValid) : Utilities.GetPlayers();
 
     private static HashSet<string> DuplicateNames(CCSPlayerController[] players) =>
         players.GroupBy(player => player.PlayerName, StringComparer.Ordinal)
@@ -294,7 +314,7 @@ public partial class CheckCheatsPlugin
             : L("Кого вызвать на проверку?", "Who should be checked?"));
         var candidates = Candidates(finishing).ToArray();
         var duplicates = DuplicateNames(candidates);
-        foreach (var target in candidates)
+        foreach (var target in candidates.Where(target => CanTarget(target, finishing)))
         {
             menu.AddMenuOption(TargetName(target, duplicates.Contains(target.PlayerName)), (admin, _) =>
             {
@@ -302,14 +322,14 @@ public partial class CheckCheatsPlugin
             });
         }
         if (menu.MenuOptions.Count == 0)
-            player.PrintToChat(L("Нет игроков на проверке.", "No players are being checked."));
+            player.PrintToChat(finishing ? L("Нет игроков на проверке.", "No players are being checked.")
+                : L("Нет игроков, которых можно вызвать.", "No players are available to check."));
         else MenuManager.OpenChatMenu(player, menu);
     }
 
-    private void RefreshUncheckMenus()
+    private void RefreshAdminMenus()
     {
-        foreach (var view in _adminViews.Values)
-            if (view.Finishing) DrawAdmin(view);
+        foreach (var view in _adminViews.Values) DrawAdmin(view);
     }
 
     private void DrawAdmin(AdminView view)
@@ -323,7 +343,7 @@ public partial class CheckCheatsPlugin
 
         var target = view.Target;
         if (target is not null && !CanTarget(target, view.Finishing)) target = view.Target = null;
-        Class(hud, player, "admin_card", "Show", true);
+        Class(hud, player, "admin_overlay", "Show", true);
         Class(hud, player, "admin_list", "Hidden", target is not null);
         Class(hud, player, "admin_confirm", "Hidden", target is null);
         if (target is not null)
@@ -337,8 +357,10 @@ public partial class CheckCheatsPlugin
             bool details = view.Finishing && _contactAdmins.TryGetValue(targetId, out var owner)
                 && Identity(owner) == Identity(player) && _contacts.TryGetValue(targetId, out _);
             Class(hud, player, "contact_details", "Hidden", !details);
-            Text(hud, player, "target_service", details ? L("Сервис: ", "Service: ") + ServiceName(_contacts[targetId].Service) : "");
-            Text(hud, player, "target_contact", details ? L("Контакт: ", "Contact: ") + _contacts[targetId].Value : "");
+            Text(hud, player, "service_label", L("Сервис", "Service"));
+            Text(hud, player, "contact_label", L("Контакт", "Contact"));
+            Text(hud, player, "target_service", details ? ServiceName(_contacts[targetId].Service) : "");
+            Text(hud, player, "target_contact", details ? _contacts[targetId].Value : "");
             return;
         }
 
@@ -359,17 +381,23 @@ public partial class CheckCheatsPlugin
             var candidate = view.Rows[i];
             uint id = Identity(candidate);
             Text(hud, player, row + "_name", TargetName(candidate, duplicates.Contains(candidate.PlayerName)));
-            Text(hud, player, row + "_status", _contacts.ContainsKey(id) ? L("Контакт получен", "Contact received")
-                : _reviewPlayers.ContainsKey(id) ? L("Ждём контакт", "Waiting for contact") : "");
+            bool sent = _contacts.ContainsKey(id);
+            bool waiting = _checks.ContainsKey(id);
+            Text(hud, player, row + "_status", sent ? L("Контакт получен", "Contact received")
+                : waiting ? L("Ждём контакт", "Waiting for contact") : "");
+            Class(hud, player, row + "_status", "Sent", sent);
+            Class(hud, player, row + "_status", "Waiting", waiting);
+            Class(hud, player, row, "Unavailable", !view.Finishing && (sent || waiting));
         }
-        Text(hud, player, "empty_label", L("Нет подходящих игроков.", "No eligible players."));
+        Text(hud, player, "empty_label", view.Finishing ? L("Нет игроков на проверке.", "No players are being checked.")
+            : L("Нет игроков, которых можно вызвать.", "No players are available to check."));
         Class(hud, player, "empty_label", "Hidden", view.Rows.Length != 0);
         Class(hud, player, "pagination", "Hidden", lastPage == 0);
-        Class(hud, player, "previous", "Hidden", view.Page == 0);
-        Class(hud, player, "next", "Hidden", view.Page == lastPage);
+        Class(hud, player, "previous", "Unavailable", view.Page == 0);
+        Class(hud, player, "next", "Unavailable", view.Page == lastPage);
         Text(hud, player, "previous_label", L("Назад", "Previous"));
         Text(hud, player, "next_label", L("Дальше", "Next"));
-        Text(hud, player, "page_info", $"{view.Page + 1} / {lastPage + 1}");
+        Text(hud, player, "page_info", $"{L("Страница", "Page")} {view.Page + 1} / {lastPage + 1}");
     }
 
     private void ApplyAdminAction(CCSPlayerController admin, CCSPlayerController target, bool finishing)
@@ -384,7 +412,7 @@ public partial class CheckCheatsPlugin
     {
         if (!_adminViews.Remove(handle, out var view) || _adminHud.For(view.Player) is not { } hud) return;
         if (hud.IsInputCaptureEnabled(view.Player)) hud.SetInputCaptureEnabled(view.Player, false);
-        Class(hud, view.Player, "admin_card", "Show", false);
+        Class(hud, view.Player, "admin_overlay", "Show", false);
         Text(hud, view.Player, "target_service", "");
         Text(hud, view.Player, "target_contact", "");
     }
@@ -395,7 +423,7 @@ public partial class CheckCheatsPlugin
         uint handle = Identity(player);
         if (_playerHud.Owns(hud))
         {
-            if (!_checks.ContainsKey(handle)) return;
+            if (!_checks.TryGetValue(handle, out var check)) return;
             if (buttonId == "release")
             {
                 ReleasePlayerInput(player);
@@ -405,8 +433,10 @@ public partial class CheckCheatsPlugin
                 || buttonId[8] is < '0' or > '4') return;
             string service = Services[buttonId[8] - '0'];
             _services[handle] = service;
+            check.ContactMissing = false;
             ReleasePlayerInput(player);
             Text(hud, player, "instruction", ServiceInstruction(service));
+            Class(hud, player, "instruction", "Invalid", false);
             Text(hud, player, "command", ContactExample(service));
             for (int i = 0; i < Services.Length; i++)
                 Class(hud, player, "service_" + i, "Selected", Services[i] == service);

@@ -27,6 +27,8 @@ namespace CheckCheatsPlugin
             CCSPlayerController Player, ulong SteamId, bool IsBot, double Deadline)
         {
             public int LastShown { get; set; }
+            public CCSCustomHudLayout? Hud { get; set; }
+            public bool ContactMissing { get; set; }
         }
 
         private sealed record SuccessNotice(CCSPlayerController Player, string Message, double StartedAt, bool Panorama = false)
@@ -238,8 +240,10 @@ namespace CheckCheatsPlugin
         {
             if (!player.IsValid || !admin.IsValid) return;
 
+            uint handle = Identity(player);
+            if (_reviewPlayers.ContainsKey(handle)) return;
+
             player.ChangeTeam(CsTeam.Spectator);
-            uint handle = player.EntityHandle.Raw;
             int duration = _config.CheckDuration;
             _successNotices.Remove(handle);
             var check = new CheckSession(player, player.SteamID, player.IsBot, Server.TickedTime + duration);
@@ -248,14 +252,9 @@ namespace CheckCheatsPlugin
             _reviewPlayers[handle] = player;
             _contacts.Remove(handle);
             _services.Remove(handle);
-            RefreshUncheckMenus();
+            RefreshAdminMenus();
             EnsureCheckTimer();
-            if (DrawWaiting(check, duration, true))
-            {
-                check.LastShown = duration;
-                player.PrintToChat(L($"Проверка · {duration} с. Укажите ник или ссылку через !contact. Кнопки: !checkservice.",
-                    $"Check · {duration}s. Send a username or link with !contact. Service buttons: !checkservice."));
-            }
+            if (DrawWaiting(check, duration, true)) check.LastShown = duration;
             else ShowCountdown(check, duration);
 
             string webhookUrl = _config.DiscordWebhookUrl;
@@ -289,7 +288,7 @@ namespace CheckCheatsPlugin
             check.LastShown = remaining;
             if (_config.EnablePanoramaHud && !check.IsBot)
             {
-                if (_playerHud.For(check.Player) is { } hud)
+                if (_playerHud.For(check.Player) is { } hud && ReferenceEquals(check.Hud, hud))
                 {
                     UpdateClock(hud, check.Player, remaining);
                     if (previous > 15 && remaining <= 15) HudSurface.Class(hud, check.Player, "clock", "Urgent", true);

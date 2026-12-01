@@ -1,36 +1,48 @@
 .Outer { width: 100%; height: 100%; z-index: 99999; }
 Label { color: #f3f6f5; font-family: Arial; font-size: 19px; white-space: normal; }
-.Card { flow-children: down; horizontal-align: center; padding: 23px 25px; background-color: #191e20; border: 1px solid #48524e; border-radius: 16px; box-shadow: #080b0caf 0px 18px 51px 0px; visibility: collapse; }
+/* Match the 720p preview at CS2's 1080-unit Panorama scale. */
+.Card { ui-scale: 150%; flow-children: down; horizontal-align: center; padding: 23px 25px; background-color: #191e20; border: 1px solid #48524e; border-radius: 16px; box-shadow: #080b0caf 0px 18px 51px 0px; visibility: collapse; }
 .Card.Show { visibility: visible; }
-.PlayerCard { width: 590px; vertical-align: center; margin-bottom: 108px; }
+.PlayerCard { width: 590px; vertical-align: center; y: -6%; }
 .PlayerHeader, .AdminHeader { width: 100%; flow-children: right; }
 .PlayerTitle, .AdminTitle { font-size: 29px; font-weight: bold; vertical-align: center; }
 .PlayerTitle { width: 424px; }
 .Clock { width: 102px; height: 46px; vertical-align: center; text-align: center; padding-top: 6px; border: 1px solid #4b6040; border-radius: 9px; color: #dcf8a0; background-color: #2a352b; font-family: Consolas; font-size: 27px; font-weight: bold; white-space: nowrap; text-overflow: shrink min( 14px ) ellipsis; }
 .Clock.Urgent { color: #ffce89; border-color: #66503a; background-color: #392d24; }
 .Instructions, .AdminBody { width: 100%; flow-children: down; }
-.Instruction { margin: 13px 0px 9px 0px; }
-.Command { width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid #475347; background-color: #222b26; color: #dcf8a0; font-family: Consolas; font-weight: bold; }
+.Instruction { margin: 13px 0px 9px 0px; font-size: 18px; }
+.Instruction.Invalid { color: #ffce89; }
+.Command { width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid #475347; background-color: #222b26; color: #dcf8a0; font-family: Consolas; font-size: 20px; font-weight: bold; }
 .ServiceRow { flow-children: right; margin-top: 11px; }
 .Button { height: 37px; padding: 6px 10px; border: 1px solid #424e4b; border-radius: 8px; background-color: #242b2d; }
-.Button:hover, .Button.Selected { background-color: #323d3e; border-color: #859772; }
+.Button:hover { background-color: #323d3e; border-color: #859772; }
+.Button.Unavailable:hover { background-color: #242b2d; border-color: #424e4b; }
+.Navigation .Unavailable { opacity: 0.46; }
 .ButtonLabel { horizontal-align: center; vertical-align: center; font-size: 16px; white-space: nowrap; }
-.Service { margin-right: 6px; }
+.Service { margin-right: 7px; }
+.Service:last-child { margin-right: 0px; }
 .Service .ButtonLabel { font-size: 14px; }
+.Service.Selected { background-color: #2a352b; border-color: #8da47c; }
 .Service.Selected .ButtonLabel { color: #dcf8a0; }
 .Warning { width: 100%; border-top: 1px solid #373f40; margin-top: 13px; padding-top: 10px; color: #ffce89; font-size: 15px; }
-.Release { margin-top: 10px; }
+.Release, .ChatHint { margin-top: 10px; }
+.ChatHint { color: #bbcac7; font-size: 15px; }
 .Release .ButtonLabel { color: #bbcac7; }
+.PlayerCard.Notice { width: 500px; padding: 17px 24px; }
 .Notice .Instructions, .Notice .Clock { visibility: collapse; }
 .Notice .PlayerTitle { width: 100%; color: #dcf8a0; font-size: 23px; }
-.AdminCard { width: 630px; vertical-align: center; }
+.AdminOverlay { width: 100%; height: 100%; background-color: #0d121367; visibility: collapse; }
+.AdminOverlay.Show { visibility: visible; }
+.AdminCard { width: 630px; vertical-align: center; visibility: visible; }
 .AdminTitle { width: 526px; }
-.Close { width: 40px; }
+.Close { width: 40px; height: 40px; padding: 0px; }
 .Close .ButtonLabel { font-size: 25px; }
 .AdminBody { margin-top: 16px; }
 .PlayerRow { width: 100%; height: 43px; margin-bottom: 7px; }
 .PlayerName { width: 365px; font-weight: bold; vertical-align: center; white-space: nowrap; text-overflow: shrink min( 14px ) ellipsis; }
-.Status { width: 175px; color: #bbcac7; vertical-align: center; horizontal-align: right; text-align: right; font-size: 15px; }
+.Status { width: 175px; color: #bbcac7; vertical-align: center; horizontal-align: right; text-align: right; font-size: 14px; }
+.Status.Sent { color: #dcf8a0; }
+.Status.Waiting { color: #ffce89; }
 .Empty { color: #bbcac7; }
 .Navigation { width: 100%; height: 37px; margin-top: 8px; }
 .PageInfo { horizontal-align: center; vertical-align: center; color: #bbcac7; }
@@ -39,7 +51,11 @@ Label { color: #f3f6f5; font-family: Arial; font-size: 19px; white-space: normal
 .Primary { background-color: #dcf8a0; border-color: #dcf8a0; }
 .Primary:hover { background-color: #e9ffbb; }
 .Primary .ButtonLabel { color: #222d1a; font-weight: bold; }
-.Target, .Details { width: 100%; margin-bottom: 9px; padding: 12px; border: 1px solid #373f40; border-radius: 8px; background-color: #242b2d; }
+.Target, .Details { width: 100%; margin-bottom: 16px; padding: 12px; border: 1px solid #373f40; border-radius: 8px; background-color: #242b2d; }
 .Details { flow-children: down; border-color: #4b6040; background-color: #222b26; }
-.Detail { width: 100%; font-size: 16px; }
+.DetailRow { width: 100%; flow-children: right; }
+.ContactRow { margin-top: 8px; }
+.DetailLabel { width: 78px; color: #bbcac7; font-size: 16px; }
+.DetailValue { width: 474px; font-size: 16px; }
+.ContactValue { text-overflow: shrink min( 12px ) ellipsis; }
 .Hidden { visibility: collapse; }
