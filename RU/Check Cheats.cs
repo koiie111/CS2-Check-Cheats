@@ -10,7 +10,6 @@ using System.Reflection;
 using CSTimers = CounterStrikeSharp.API.Modules.Timers;
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
-using CounterStrikeSharp.API.Modules.Menu;
 using CounterStrikeSharp.API.Modules.Admin;
 using CounterStrikeSharp.API.Modules.Commands;
 using CounterStrikeSharp.API.Modules.Entities;
@@ -23,14 +22,6 @@ namespace CheckCheatsPlugin
     {
         public override string ModuleName => "[CheckCheats] by ABKAM";
         public override string ModuleVersion => "1.1.0";
-        private sealed record CheckSession(
-            CCSPlayerController Player, ulong SteamId, bool IsBot, double Deadline)
-        {
-            public int LastShown { get; set; }
-            public CCSCustomHudLayout? Hud { get; set; }
-            public bool ContactMissing { get; set; }
-        }
-
         private sealed record SuccessNotice(CCSPlayerController Player, string Message, double StartedAt, bool Panorama = false)
         {
             public double NextRefreshAt { get; set; } = StartedAt + SuccessRefreshInterval;
@@ -41,7 +32,6 @@ namespace CheckCheatsPlugin
         private const int ServerShutdownDisconnectReason = 1; // NETWORK_DISCONNECT_SHUTDOWN
 
         private readonly Dictionary<uint, CheckSession> _checks = new();
-        private readonly Dictionary<uint, CCSPlayerController> _contactAdmins = new();
         private readonly Dictionary<uint, SuccessNotice> _successNotices = new();
         private readonly List<KeyValuePair<uint, CheckSession>> _timerBatch = new();
         private CSTimers.Timer? _checkTimer;
@@ -169,10 +159,7 @@ namespace CheckCheatsPlugin
         {
             ResetHud();
             _checks.Clear();
-            _contactAdmins.Clear();
-            _reviewPlayers.Clear();
-            _contacts.Clear();
-            _services.Clear();
+            _reviews.Clear();
             _successNotices.Clear();
             StopCheckTimer();
         }
@@ -187,7 +174,6 @@ namespace CheckCheatsPlugin
             if (!player.IsValid) return;
 
             uint handle = player.EntityHandle.Raw;
-            _checks.Remove(handle);
             ForgetReview(handle);
             if (DrawNotice(player, CompletedNotice))
             {
@@ -215,18 +201,16 @@ namespace CheckCheatsPlugin
             if (player is null) return HookResult.Continue;
 
             uint handle = player.EntityHandle.Raw;
-            _checks.Remove(handle, out var check);
-            ForgetReview(handle);
-            ClearPlayerHud(player);
+            _checks.TryGetValue(handle, out var check);
             CloseAdmin(handle);
-            _successNotices.Remove(handle);
-            foreach (var entry in _contactAdmins)
+            ForgetReview(handle);
+            if (_successNotices.Remove(handle, out var notice) && notice.Panorama) ClearPlayerHud(player);
+            foreach (var (target, review) in _reviews)
             {
-                if (entry.Value.EntityHandle.Raw != handle) continue;
+                if (Identity(review.Admin) != handle) continue;
 
                 // Nobody can receive this player's contact once the initiating admin leaves.
-                _checks.Remove(entry.Key);
-                ForgetReview(entry.Key);
+                ForgetReview(target);
             }
 
             StopTimerIfIdle();
@@ -241,21 +225,17 @@ namespace CheckCheatsPlugin
             if (!player.IsValid || !admin.IsValid) return;
 
             uint handle = Identity(player);
-            if (_reviewPlayers.ContainsKey(handle)) return;
+            if (_reviews.ContainsKey(handle)) return;
 
             player.ChangeTeam(CsTeam.Spectator);
             int duration = _config.CheckDuration;
             _successNotices.Remove(handle);
-            var check = new CheckSession(player, player.SteamID, player.IsBot, Server.TickedTime + duration);
+            var check = new CheckSession(player, admin, player.SteamID, player.IsBot, Server.TickedTime + duration);
             _checks[handle] = check;
-            _contactAdmins[handle] = admin;
-            _reviewPlayers[handle] = player;
-            _contacts.Remove(handle);
-            _services.Remove(handle);
-            RefreshAdminMenus();
+            _reviews[handle] = check;
+            RefreshAdminMenus(handle);
             EnsureCheckTimer();
-            if (DrawWaiting(check, duration, true)) check.LastShown = duration;
-            else ShowCountdown(check, duration);
+            ShowCountdown(check, duration, true);
 
             string webhookUrl = _config.DiscordWebhookUrl;
             if (!_config.EnableDiscordLogging || string.IsNullOrEmpty(webhookUrl)) return;
@@ -282,25 +262,6 @@ namespace CheckCheatsPlugin
             Server.ExecuteCommand(banCommand);
         }
 
-        private void ShowCountdown(CheckSession check, int remaining)
-        {
-            int previous = check.LastShown;
-            check.LastShown = remaining;
-            if (_config.EnablePanoramaHud && !check.IsBot)
-            {
-                if (_playerHud.For(check.Player) is { } hud && ReferenceEquals(check.Hud, hud))
-                {
-                    UpdateClock(hud, check.Player, remaining);
-                    if (previous > 15 && remaining <= 15) HudSurface.Class(hud, check.Player, "clock", "Urgent", true);
-                    return;
-                }
-                if (DrawWaiting(check, remaining)) return;
-            }
-            string message = _config.CountdownMessageFormat.Replace("{remainingTime}", remaining.ToString());
-            // Overlap consecutive updates to cover game-frame and network jitter.
-            check.Player.PrintToCenterHtml(message, 2);
-        }
-
         private void ProcessChecks()
         {
             double now = Server.TickedTime;
@@ -315,7 +276,6 @@ namespace CheckCheatsPlugin
 
                     if (now >= check.Deadline)
                     {
-                        _checks.Remove(handle);
                         ForgetReview(handle);
                         if (check.Player.IsValid) BanPlayer(check);
                         continue;
@@ -326,7 +286,6 @@ namespace CheckCheatsPlugin
 
                     if (!check.Player.IsValid)
                     {
-                        _checks.Remove(handle);
                         ForgetReview(handle);
                         continue;
                     }
@@ -372,10 +331,7 @@ namespace CheckCheatsPlugin
         {
             ResetHud();
             _checks.Clear();
-            _contactAdmins.Clear();
-            _reviewPlayers.Clear();
-            _contacts.Clear();
-            _services.Clear();
+            _reviews.Clear();
             _successNotices.Clear();
 
             // STOP_ON_MAPCHANGE delegates native removal to CounterStrikeSharp.

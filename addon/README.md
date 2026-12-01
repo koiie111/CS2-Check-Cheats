@@ -18,7 +18,7 @@ Keep `EnablePanoramaHud: false` until the resources are available to the intende
 
 ## Commands
 
-- `!check` and `!uncheck` open the admin menu. `!uncheck` lists open checks, including people who already submitted a contact. Only the initiating admin can see the contact in the HUD. Other admins with the uncheck permission can end the check.
+- `!check` and `!uncheck` open the admin menu. `!uncheck` lists open checks, including people who already submitted a contact. Visible rows keep their players while their status updates. Change pages, go back from confirmation, or reopen the menu to refresh the list. Only the initiating admin can see the contact in the HUD. Other admins with the uncheck permission can end the check.
 - `!checkservice` reopens cursor input for the player to choose another service. Clicking a service saves the choice for this check, releases the cursor, and displays the command to type into game chat. The player can also type `!contact @nickname` or `!contact Google Meet https://meet.google.com/…` directly. Contacts go to the initiating admin.
 - `css_checkclose` in the console releases CheckCheats input. `css_checkchat` and `css_uncheckchat` open the chat menus if the client is missing the layout or another HUD holds the cursor.
 - `css_checkreload` reloads the YAML on the server. Keep the existing deployment disabled while validating client delivery.

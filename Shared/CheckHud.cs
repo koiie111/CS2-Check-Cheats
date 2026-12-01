@@ -25,7 +25,6 @@ public partial class CheckCheatsPlugin
 
     private const int PageSize = 6;
     private static readonly string[] Services = ["Telegram", "Discord", "Google Meet", "Яндекс Телемост", "Other"];
-    private static readonly Regex ContactCommand = new(@"^[/!]contact(?:\s+(.*))?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex ContactFields = new(@"\{(?:PlayerName|Contact|DiscordContact|Service)\}", RegexOptions.CultureInvariant);
     private static string L(string ru, string en) => Russian ? ru : en;
     private static uint Identity(CCSPlayerController player) => player.EntityHandle.Raw;
@@ -39,19 +38,28 @@ public partial class CheckCheatsPlugin
         _ => service
     };
 
-    private sealed record Contact(string? Service, string Value);
+    private sealed record CheckSession(
+        CCSPlayerController Player, CCSPlayerController Admin, ulong SteamId, bool IsBot, double Deadline)
+    {
+        internal int LastShown;
+        internal CCSCustomHudLayout? Hud;
+        internal bool ContactMissing;
+        internal string? Service;
+        internal string? Contact;
+    }
+
+    private readonly record struct AdminTarget(CCSPlayerController Player, uint Handle, CheckSession? Review);
     private sealed record AdminView(CCSPlayerController Player, bool Finishing)
     {
-        internal CCSPlayerController[] Rows = [];
+        internal AdminTarget[] Rows = [];
         internal int Page;
-        internal CCSPlayerController? Target;
+        internal int LastPage;
+        internal AdminTarget? Target;
     }
 
     private readonly HudSurface _playerHud = new("checkcheats_player");
     private readonly HudSurface _adminHud = new("checkcheats_admin");
-    private readonly Dictionary<uint, CCSPlayerController> _reviewPlayers = new();
-    private readonly Dictionary<uint, Contact> _contacts = new();
-    private readonly Dictionary<uint, string> _services = new();
+    private readonly Dictionary<uint, CheckSession> _reviews = new();
     private readonly Dictionary<uint, AdminView> _adminViews = new();
     private int _hudGeneration;
 
@@ -60,7 +68,7 @@ public partial class CheckCheatsPlugin
         RegisterListener<Listeners.OnCustomHudClicked>(OnHudClick);
         RegisterEventHandler<EventRoundStart>((_, _) =>
         {
-            if (_config.EnablePanoramaHud && (_reviewPlayers.Count != 0 || _successNotices.Count != 0 || _adminViews.Count != 0))
+            if (_config.EnablePanoramaHud && (_reviews.Count != 0 || _successNotices.Count != 0 || _adminViews.Count != 0))
             {
                 int generation = _hudGeneration;
                 Server.NextFrame(() =>
@@ -74,9 +82,10 @@ public partial class CheckCheatsPlugin
         AddCommandListener("say_team", OnContactChat, HookMode.Pre);
         AddCommand("css_checkservice", "Choose a contact service", (player, _) =>
         {
-            if (player is { IsValid: true } && _config.EnablePanoramaHud &&
-                _checks.TryGetValue(Identity(player), out var check))
-                DrawWaiting(check, check.LastShown, true);
+            if (player is not { IsValid: true } || !_config.EnablePanoramaHud ||
+                !_checks.TryGetValue(Identity(player), out var check)) return;
+            int remaining = (int)Math.Ceiling(check.Deadline - Server.TickedTime);
+            if (remaining > 0) ShowCountdown(check, remaining, true);
         });
         AddCommand("css_checkchat", "Open the chat check menu", (player, _) =>
         {
@@ -96,14 +105,19 @@ public partial class CheckCheatsPlugin
 
     private HookResult OnContactChat(CCSPlayerController? player, CommandInfo info)
     {
-        if (player is not { IsValid: true } || info.ArgCount < 2) return HookResult.Continue;
-        var match = ContactCommand.Match(info.GetArg(1).Trim());
-        if (!match.Success) return HookResult.Continue;
-        SubmitContact(player, match.Groups[1].Value);
+        const int commandLength = 8; // !contact or /contact
+        if (player is null || info.ArgCount < 2) return HookResult.Continue;
+        var message = info.GetArg(1).AsSpan().Trim();
+        if (!(message.StartsWith("!contact", StringComparison.OrdinalIgnoreCase) ||
+              message.StartsWith("/contact", StringComparison.OrdinalIgnoreCase)) ||
+            (message.Length > commandLength && !char.IsWhiteSpace(message[commandLength])))
+            return HookResult.Continue;
+
+        if (player.IsValid) SubmitContact(player, message[commandLength..].TrimStart());
         return HookResult.Handled;
     }
 
-    private static string Clean(string value, int maximum)
+    private static string Clean(ReadOnlySpan<char> value, int maximum)
     {
         var result = new StringBuilder(Math.Min(value.Length, maximum));
         int bytes = 0;
@@ -117,18 +131,17 @@ public partial class CheckCheatsPlugin
         return result.ToString().Trim();
     }
 
-    private void SubmitContact(CCSPlayerController player, string input)
+    private void SubmitContact(CCSPlayerController player, ReadOnlySpan<char> input)
     {
         uint handle = Identity(player);
-        if (!_contactAdmins.TryGetValue(handle, out var admin) || !admin.IsValid)
+        if (!_reviews.TryGetValue(handle, out var check) || !check.Admin.IsValid)
         {
             player.PrintToChat(L("У вас нет открытой проверки.", "You have no open check."));
             return;
         }
-        _checks.TryGetValue(handle, out var check);
-        if (check is not null && Server.TickedTime >= check.Deadline) return;
+        if (check.Contact is null && Server.TickedTime >= check.Deadline) return;
         string value = Clean(input, 220);
-        _services.TryGetValue(handle, out var service);
+        string? service = check.Service;
         foreach (var name in Services.Append("Yandex Telemost"))
         {
             if (!value.Equals(name, StringComparison.OrdinalIgnoreCase) &&
@@ -140,7 +153,7 @@ public partial class CheckCheatsPlugin
         if (value.Length == 0)
         {
             player.PrintToChat(ReplaceColorPlaceholders(_config.ErrorMessage));
-            if (check is not null)
+            if (check.Contact is null)
             {
                 check.ContactMissing = true;
                 if (_playerHud.For(player) is { } hud && ReferenceEquals(check.Hud, hud))
@@ -162,12 +175,13 @@ public partial class CheckCheatsPlugin
             "{Contact}" when template.Contains("{Service}", StringComparison.Ordinal) => value,
             _ => combined
         });
-        admin.PrintToChat(message);
-        _contacts[handle] = new Contact(service, value);
+        check.Service = service;
+        check.Contact = value;
         _checks.Remove(handle);
+        check.Admin.PrintToChat(message);
         ReleasePlayerInput(player);
         if (!DrawNotice(player, SentNotice)) player.PrintToChat(SentNotice);
-        RefreshAdminMenus();
+        RefreshAdminMenus(handle);
         StopTimerIfIdle();
     }
 
@@ -176,8 +190,7 @@ public partial class CheckCheatsPlugin
         var player = check.Player;
         if (!_config.EnablePanoramaHud || _playerHud.For(player, true) is not { } hud) return false;
         Text(hud, player, "player_title", L("Вас вызвали на проверку", "You’ve been called for a check"));
-        uint handle = Identity(player);
-        _services.TryGetValue(handle, out var service);
+        string? service = check.Service;
         check.Hud = hud;
         Text(hud, player, "instruction", check.ContactMissing ? MissingContact : service is null
             ? L("Выберите сервис и отправьте ник или ссылку в чат.", "Choose a service and send your username or link in chat.")
@@ -196,6 +209,7 @@ public partial class CheckCheatsPlugin
         for (int i = 0; i < Services.Length; i++)
             Class(hud, player, "service_" + i, "Selected", Services[i] == service);
         UpdateClock(hud, player, remaining);
+        check.LastShown = remaining;
         Class(hud, player, "clock", "Urgent", remaining <= 15);
         if (offerCursor && CanCapture(hud, player))
             hud.SetInputCaptureEnabled(player, true);
@@ -207,6 +221,26 @@ public partial class CheckCheatsPlugin
 
     private static void UpdateClock(CCSCustomHudLayout hud, CCSPlayerController player, int remaining) =>
         Text(hud, player, "clock", string.Create(CultureInfo.InvariantCulture, $"{remaining / 60:00}:{remaining % 60:00}"));
+
+    private void ShowCountdown(CheckSession check, int remaining, bool offerCursor = false)
+    {
+        int previous = check.LastShown;
+        check.LastShown = remaining;
+        if (_config.EnablePanoramaHud && !check.IsBot)
+        {
+            if (!offerCursor && _playerHud.For(check.Player) is { } hud && ReferenceEquals(check.Hud, hud))
+            {
+                UpdateClock(hud, check.Player, remaining);
+                if (previous > 15 && remaining <= 15) Class(hud, check.Player, "clock", "Urgent", true);
+                return;
+            }
+            if (DrawWaiting(check, remaining, offerCursor)) return;
+        }
+
+        string message = _config.CountdownMessageFormat.Replace("{remainingTime}", remaining.ToString());
+        // Overlap consecutive updates to cover game-frame and network jitter.
+        check.Player.PrintToCenterHtml(message, 2);
+    }
 
     private bool DrawNotice(CCSPlayerController player, string text)
     {
@@ -239,13 +273,12 @@ public partial class CheckCheatsPlugin
 
     private void ForgetReview(uint handle)
     {
-        _contactAdmins.Remove(handle);
-        _contacts.Remove(handle);
-        _services.Remove(handle);
-        if (_reviewPlayers.Remove(handle, out var player))
+        _checks.Remove(handle);
+        if (_reviews.Remove(handle, out var check))
         {
-            ClearPlayerHud(player);
-            RefreshAdminMenus();
+            check.Contact = null;
+            ClearPlayerHud(check.Player);
+            RefreshAdminMenus(handle);
         }
     }
 
@@ -260,14 +293,14 @@ public partial class CheckCheatsPlugin
 
     private void RestorePlayerHud()
     {
-        foreach (var (handle, player) in _reviewPlayers)
+        foreach (var check in _reviews.Values)
         {
-            if (_checks.TryGetValue(handle, out var check))
+            if (check.Contact is null)
             {
                 int remaining = (int)Math.Ceiling(check.Deadline - Server.TickedTime);
                 if (remaining > 0) DrawWaiting(check, remaining);
             }
-            else if (_contacts.ContainsKey(handle)) DrawNotice(player, SentNotice);
+            else DrawNotice(check.Player, SentNotice);
         }
         foreach (var notice in _successNotices.Values)
             if (notice.Panorama && notice.StartedAt + 3 > Server.TickedTime) DrawNotice(notice.Player, CompletedNotice);
@@ -280,11 +313,17 @@ public partial class CheckCheatsPlugin
     private bool CanAct(CCSPlayerController player, bool finishing) =>
         player.IsValid && AdminManager.PlayerHasPermissions(player, finishing ? "@admin/uncheck" : "@admin/check");
 
-    private bool CanTarget(CCSPlayerController player, bool finishing) =>
-        player.IsValid && _reviewPlayers.ContainsKey(Identity(player)) == finishing;
+    private bool CanTarget(AdminTarget target) =>
+        target.Player.IsValid && ReferenceEquals(_reviews.GetValueOrDefault(target.Handle), target.Review);
 
     private IEnumerable<CCSPlayerController> Candidates(bool finishing) =>
-        finishing ? _reviewPlayers.Values.Where(player => player.IsValid) : Utilities.GetPlayers();
+        finishing ? _reviews.Values.Select(check => check.Player).Where(player => player.IsValid) : Utilities.GetPlayers();
+
+    private AdminTarget SelectTarget(CCSPlayerController player, bool finishing)
+    {
+        uint handle = Identity(player);
+        return new AdminTarget(player, handle, finishing ? _reviews[handle] : null);
+    }
 
     private static HashSet<string> DuplicateNames(CCSPlayerController[] players) =>
         players.GroupBy(player => player.PlayerName, StringComparer.Ordinal)
@@ -314,11 +353,13 @@ public partial class CheckCheatsPlugin
             : L("Кого вызвать на проверку?", "Who should be checked?"));
         var candidates = Candidates(finishing).ToArray();
         var duplicates = DuplicateNames(candidates);
-        foreach (var target in candidates.Where(target => CanTarget(target, finishing)))
+        foreach (var candidate in candidates)
         {
-            menu.AddMenuOption(TargetName(target, duplicates.Contains(target.PlayerName)), (admin, _) =>
+            var target = SelectTarget(candidate, finishing);
+            if (!CanTarget(target)) continue;
+            menu.AddMenuOption(TargetName(candidate, duplicates.Contains(candidate.PlayerName)), (admin, _) =>
             {
-                if (CanAct(admin, finishing) && CanTarget(target, finishing)) ApplyAdminAction(admin, target, finishing);
+                if (CanAct(admin, finishing) && CanTarget(target)) ApplyAdminAction(admin, target.Player, finishing);
             });
         }
         if (menu.MenuOptions.Count == 0)
@@ -327,9 +368,32 @@ public partial class CheckCheatsPlugin
         else MenuManager.OpenChatMenu(player, menu);
     }
 
-    private void RefreshAdminMenus()
+    private void RefreshAdminMenus(uint handle)
     {
-        foreach (var view in _adminViews.Values) DrawAdmin(view);
+        // Row IDs must keep pointing to the same player until the admin navigates.
+        foreach (var view in _adminViews.Values)
+        {
+            var selection = view.Target;
+            int row = -1;
+            if (selection is { } target)
+            {
+                if (target.Handle != handle) continue;
+            }
+            else
+            {
+                row = 0;
+                while (row < view.Rows.Length && view.Rows[row].Handle != handle) row++;
+                if (row == view.Rows.Length) continue;
+            }
+
+            var player = view.Player;
+            if (_adminHud.For(player) is not { } hud || !CanAct(player, view.Finishing))
+                CloseAdmin(Identity(player));
+            else if (selection is { } selected)
+                DrawConfirmationStatus(hud, view, selected);
+            else
+                DrawRowStatus(hud, view, row);
+        }
     }
 
     private void DrawAdmin(AdminView view)
@@ -342,25 +406,18 @@ public partial class CheckCheatsPlugin
         }
 
         var target = view.Target;
-        if (target is not null && !CanTarget(target, view.Finishing)) target = view.Target = null;
         Class(hud, player, "admin_overlay", "Show", true);
         Class(hud, player, "admin_list", "Hidden", target is not null);
         Class(hud, player, "admin_confirm", "Hidden", target is null);
-        if (target is not null)
+        if (target is { } selection)
         {
             Text(hud, player, "admin_title", view.Finishing ? L("Завершить проверку?", "End this player’s check?")
                 : L("Вызвать на проверку?", "Call this player for a check?"));
-            Text(hud, player, "target", TargetName(target, true));
+            Text(hud, player, "target", TargetName(selection.Player, true));
             Text(hud, player, "back_label", L("К списку", "Back to list"));
-            Text(hud, player, "confirm_label", view.Finishing ? L("Завершить", "End check") : L("Вызвать", "Start check"));
-            uint targetId = Identity(target);
-            bool details = view.Finishing && _contactAdmins.TryGetValue(targetId, out var owner)
-                && Identity(owner) == Identity(player) && _contacts.TryGetValue(targetId, out _);
-            Class(hud, player, "contact_details", "Hidden", !details);
             Text(hud, player, "service_label", L("Сервис", "Service"));
             Text(hud, player, "contact_label", L("Контакт", "Contact"));
-            Text(hud, player, "target_service", details ? ServiceName(_contacts[targetId].Service) : "");
-            Text(hud, player, "target_contact", details ? _contacts[targetId].Value : "");
+            DrawConfirmationStatus(hud, view, selection);
             return;
         }
 
@@ -370,34 +427,61 @@ public partial class CheckCheatsPlugin
             : L("Кого вызвать на проверку?", "Who should be checked?"));
         var candidates = Candidates(view.Finishing).ToArray();
         var duplicates = DuplicateNames(candidates);
-        int lastPage = Math.Max(0, (candidates.Length - 1) / PageSize);
-        view.Page = Math.Min(view.Page, lastPage);
-        view.Rows = candidates.Skip(view.Page * PageSize).Take(PageSize).ToArray();
+        view.LastPage = Math.Max(0, (candidates.Length - 1) / PageSize);
+        view.Page = Math.Min(view.Page, view.LastPage);
+        view.Rows = candidates.Skip(view.Page * PageSize).Take(PageSize)
+            .Select(candidate => SelectTarget(candidate, view.Finishing)).ToArray();
         for (int i = 0; i < PageSize; i++)
         {
             string row = "row_" + i;
             Class(hud, player, row, "Hidden", i >= view.Rows.Length);
             if (i >= view.Rows.Length) continue;
-            var candidate = view.Rows[i];
-            uint id = Identity(candidate);
+            var candidate = view.Rows[i].Player;
             Text(hud, player, row + "_name", TargetName(candidate, duplicates.Contains(candidate.PlayerName)));
-            bool sent = _contacts.ContainsKey(id);
-            bool waiting = _checks.ContainsKey(id);
-            Text(hud, player, row + "_status", sent ? L("Контакт получен", "Contact received")
-                : waiting ? L("Ждём контакт", "Waiting for contact") : "");
-            Class(hud, player, row + "_status", "Sent", sent);
-            Class(hud, player, row + "_status", "Waiting", waiting);
-            Class(hud, player, row, "Unavailable", !view.Finishing && (sent || waiting));
+            DrawRowStatus(hud, view, i);
         }
         Text(hud, player, "empty_label", view.Finishing ? L("Нет игроков на проверке.", "No players are being checked.")
             : L("Нет игроков, которых можно вызвать.", "No players are available to check."));
         Class(hud, player, "empty_label", "Hidden", view.Rows.Length != 0);
-        Class(hud, player, "pagination", "Hidden", lastPage == 0);
+        Class(hud, player, "pagination", "Hidden", view.LastPage == 0);
         Class(hud, player, "previous", "Unavailable", view.Page == 0);
-        Class(hud, player, "next", "Unavailable", view.Page == lastPage);
+        Class(hud, player, "next", "Unavailable", view.Page == view.LastPage);
         Text(hud, player, "previous_label", L("Назад", "Previous"));
         Text(hud, player, "next_label", L("Дальше", "Next"));
-        Text(hud, player, "page_info", $"{L("Страница", "Page")} {view.Page + 1} / {lastPage + 1}");
+        Text(hud, player, "page_info", $"{L("Страница", "Page")} {view.Page + 1} / {view.LastPage + 1}");
+    }
+
+    private void DrawConfirmationStatus(CCSCustomHudLayout hud, AdminView view, AdminTarget target)
+    {
+        var player = view.Player;
+        bool available = CanTarget(target);
+        var check = target.Review;
+        bool details = available && check?.Contact is not null && Identity(check.Admin) == Identity(player);
+        Class(hud, player, "contact_details", "Hidden", !details);
+        Text(hud, player, "target_service", details ? ServiceName(check!.Service) : "");
+        Text(hud, player, "target_contact", details ? check!.Contact! : "");
+        Class(hud, player, "confirm", "Unavailable", !available);
+        Text(hud, player, "confirm_label", !available ? L("Недоступно", "Unavailable") :
+            view.Finishing ? L("Завершить", "End check") : L("Вызвать", "Start check"));
+    }
+
+    private void DrawRowStatus(CCSCustomHudLayout hud, AdminView view, int index)
+    {
+        var target = view.Rows[index];
+        var check = _reviews.GetValueOrDefault(target.Handle);
+        bool valid = target.Player.IsValid;
+        bool available = valid && ReferenceEquals(check, target.Review);
+        bool showReview = valid && check is not null && (!view.Finishing || available);
+        bool sent = showReview && check!.Contact is not null;
+        bool waiting = showReview && !sent;
+        string row = "row_" + index;
+        string status = row + "_status";
+        Text(hud, view.Player, status, sent ? L("Контакт получен", "Contact received")
+            : waiting ? L("Ждём контакт", "Waiting for contact")
+            : !available ? L("Недоступно", "Unavailable") : "");
+        Class(hud, view.Player, status, "Sent", sent);
+        Class(hud, view.Player, status, "Waiting", waiting);
+        Class(hud, view.Player, row, "Unavailable", !available);
     }
 
     private void ApplyAdminAction(CCSPlayerController admin, CCSPlayerController target, bool finishing)
@@ -419,9 +503,11 @@ public partial class CheckCheatsPlugin
 
     private void OnHudClick(CCSPlayerController player, CCSCustomHudLayout hud, string buttonId)
     {
-        if (!_config.EnablePanoramaHud || !player.IsValid || !hud.IsValid || !hud.IsInputCaptureEnabled(player)) return;
+        if (!_config.EnablePanoramaHud) return;
+        bool playerHud = _playerHud.Owns(hud);
+        if ((!playerHud && !_adminHud.Owns(hud)) || !player.IsValid || !hud.IsInputCaptureEnabled(player)) return;
         uint handle = Identity(player);
-        if (_playerHud.Owns(hud))
+        if (playerHud)
         {
             if (!_checks.TryGetValue(handle, out var check)) return;
             if (buttonId == "release")
@@ -432,7 +518,7 @@ public partial class CheckCheatsPlugin
             if (buttonId.Length != 9 || !buttonId.StartsWith("service_", StringComparison.Ordinal)
                 || buttonId[8] is < '0' or > '4') return;
             string service = Services[buttonId[8] - '0'];
-            _services[handle] = service;
+            check.Service = service;
             check.ContactMissing = false;
             ReleasePlayerInput(player);
             Text(hud, player, "instruction", ServiceInstruction(service));
@@ -444,7 +530,7 @@ public partial class CheckCheatsPlugin
             return;
         }
 
-        if (!_adminHud.Owns(hud) || !_adminViews.TryGetValue(handle, out var view)) return;
+        if (!_adminViews.TryGetValue(handle, out var view)) return;
         if (buttonId == "close" || !CanAct(player, view.Finishing))
         {
             CloseAdmin(handle);
@@ -453,22 +539,29 @@ public partial class CheckCheatsPlugin
         if (view.Target is { } target)
         {
             if (buttonId == "back") view.Target = null;
-            else if (buttonId == "confirm" && CanTarget(target, view.Finishing))
+            else if (buttonId == "confirm")
             {
+                if (!CanTarget(target))
+                {
+                    DrawConfirmationStatus(hud, view, target);
+                    return;
+                }
                 CloseAdmin(handle);
-                ApplyAdminAction(player, target, view.Finishing);
+                ApplyAdminAction(player, target.Player, view.Finishing);
                 return;
             }
+            else return;
         }
-        else if (buttonId == "previous") view.Page = Math.Max(0, view.Page - 1);
-        else if (buttonId == "next") view.Page++;
+        else if (buttonId == "previous" && view.Page > 0) view.Page--;
+        else if (buttonId == "next" && view.Page < view.LastPage) view.Page++;
         else if (buttonId.Length == 5 && buttonId.StartsWith("row_", StringComparison.Ordinal)
                  && buttonId[4] is >= '0' and <= '5')
         {
             int index = buttonId[4] - '0';
-            if (index < view.Rows.Length && CanTarget(view.Rows[index], view.Finishing))
-                view.Target = view.Rows[index];
+            if (index >= view.Rows.Length || !CanTarget(view.Rows[index])) return;
+            view.Target = view.Rows[index];
         }
+        else return;
         DrawAdmin(view);
     }
 
@@ -476,7 +569,7 @@ public partial class CheckCheatsPlugin
     {
         _hudGeneration++;
         foreach (uint handle in _adminViews.Keys.ToArray()) CloseAdmin(handle);
-        foreach (var player in _reviewPlayers.Values) ReleasePlayerInput(player);
+        foreach (var check in _reviews.Values) ReleasePlayerInput(check.Player);
         _playerHud.Destroy();
         _adminHud.Destroy();
     }
