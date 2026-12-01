@@ -105,3 +105,13 @@ SuccessMessage: "<font color='green' class='fontSize-l'>Вы успешно пр
 - `!check` проверить игрока на читы
 - `!uncheck` прекратить проверку игрока
 - `!contact` отправить дискорд администратору
+
+## Optional Panorama HUD / HUD в Panorama
+
+The player can choose a contact service and send a nickname or meeting link with `!contact`.
+The admin HUD offers player selection and shows open checks in `!uncheck`.
+See [build, installation and client verification](addon/README.md).
+
+Игрок может выбрать сервис и передать ник или ссылку на встречу через `!contact`.
+Меню администратора показывает список игроков, а в `!uncheck` доступны открытые проверки.
+[Порядок сборки, установки и проверки на клиенте](addon/README.md).
