@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CheckCheats — предпросмотр HUD</title>
+  <link rel="stylesheet" href="preview.css">
+  <script src="preview.js" defer></script>
+</head>
+<body>
+  <main>
+    <header class="toolbar">
+      <div class="brand">CheckCheats <span id="preview-label">Предпросмотр HUD</span></div>
+      <label><span id="role-label">Роль</span>
+        <select id="role"><option value="player">Игрок</option><option value="admin">Администратор</option></select>
+      </label>
+      <label><span id="scene-label">Сценарий</span><select id="scene"></select></label>
+      <label><span id="language-label">Язык</span>
+        <select id="language"><option value="ru">Русский</option><option value="en">English</option></select>
+      </label>
+      <label><span id="size-label">Разрешение</span>
+        <select id="size"><option value="1920x1080">1920 × 1080</option><option value="1280x720">1280 × 720</option><option value="1280x960">1280 × 960</option></select>
+      </label>
+      <button id="restart" class="button" type="button">Повторить</button>
+    </header>
+
+    <div id="frame" class="frame">
+      <div id="game" class="game">
+        <div class="stock" aria-hidden="true">
+          <div class="radar"><i></i><i></i><i></i><b>A</b><b>B</b></div>
+          <div class="score"><span>4</span><b>0:42</b><span>3</span></div>
+          <div class="crosshair"></div>
+          <div class="spectator">nightfall</div>
+        </div>
+
+        <section id="player-card" class="player card" aria-labelledby="player-title">
+          <div class="player-top">
+            <h1 id="player-title"></h1>
+            <time id="clock"></time>
+          </div>
+          <div id="instructions">
+            <p id="instruction"></p>
+            <code id="command"></code>
+            <div id="services" class="services" role="group"></div>
+            <p id="warning" class="warning"></p>
+          </div>
+        </section>
+
+        <section id="admin-card" class="admin card" aria-labelledby="admin-title" hidden>
+          <header class="admin-head">
+            <h1 id="admin-title"></h1>
+            <button type="button" class="button close" id="close" aria-label="Закрыть">×</button>
+          </header>
+          <ul id="players" class="players"></ul>
+          <p id="empty" class="empty" hidden></p>
+          <footer id="pagination" class="pagination">
+            <button id="previous" class="button" type="button"></button>
+            <span id="page"></span>
+            <button id="next" class="button" type="button"></button>
+          </footer>
+          <div id="confirmation" hidden>
+            <p id="target"></p>
+            <dl id="target-contact" class="contact-details" hidden>
+              <dt id="service-label"></dt><dd id="target-service"></dd>
+              <dt id="contact-label"></dt><dd id="target-value"></dd>
+            </dl>
+            <footer class="confirmation-actions">
+              <button id="back" class="button" type="button"></button>
+              <button id="confirm" class="button primary" type="button"></button>
+            </footer>
+          </div>
+        </section>
+
+        <form id="chat" class="chat">
+          <label for="message" id="chat-label">Чат</label>
+          <input id="message" autocomplete="off" spellcheck="false">
+          <button type="submit" class="button" id="send">Отправить</button>
+        </form>
+        <p id="private-reply" class="private-reply" role="status" hidden></p>
+      </div>
+    </div>
+
+    <footer class="preview-footer">
+      <label><input id="chat-toggle" type="checkbox" checked> <span id="chat-toggle-label">Показать чат</span></label>
+      <span id="guide"></span>
+    </footer>
+  </main>
+</body>
+</html>

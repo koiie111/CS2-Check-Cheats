@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using Newtonsoft.Json;
 using System.Threading.Tasks;
@@ -9,7 +10,6 @@ using System.Reflection;
 using CSTimers = CounterStrikeSharp.API.Modules.Timers;
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
-using CounterStrikeSharp.API.Modules.Menu;
 using CounterStrikeSharp.API.Modules.Admin;
 using CounterStrikeSharp.API.Modules.Commands;
 using CounterStrikeSharp.API.Modules.Entities;
@@ -18,17 +18,11 @@ using YamlDotNet.Serialization;
 
 namespace CheckCheatsPlugin
 {
-    public class CheckCheatsPlugin : BasePlugin
+    public partial class CheckCheatsPlugin : BasePlugin
     {
         public override string ModuleName => "[CheckCheats] by ABKAM";
-        public override string ModuleVersion => "1.0.4";
-        private sealed record CheckSession(
-            CCSPlayerController Player, ulong SteamId, bool IsBot, double Deadline)
-        {
-            public int LastShown { get; set; }
-        }
-
-        private sealed record SuccessNotice(CCSPlayerController Player, string Message, double StartedAt)
+        public override string ModuleVersion => "1.1.0";
+        private sealed record SuccessNotice(CCSPlayerController Player, string Message, double StartedAt, bool Panorama = false)
         {
             public double NextRefreshAt { get; set; } = StartedAt + SuccessRefreshInterval;
             public double LastRefreshAt => StartedAt + 2;
@@ -38,7 +32,6 @@ namespace CheckCheatsPlugin
         private const int ServerShutdownDisconnectReason = 1; // NETWORK_DISCONNECT_SHUTDOWN
 
         private readonly Dictionary<uint, CheckSession> _checks = new();
-        private readonly Dictionary<uint, CCSPlayerController> _contactAdmins = new();
         private readonly Dictionary<uint, SuccessNotice> _successNotices = new();
         private readonly List<KeyValuePair<uint, CheckSession>> _timerBatch = new();
         private CSTimers.Timer? _checkTimer;
@@ -98,6 +91,8 @@ namespace CheckCheatsPlugin
             AppendConfigValue(stringBuilder, nameof(config.DiscordWebhookUrl), config.DiscordWebhookUrl);
 
 
+            AppendConfigValue(stringBuilder, nameof(config.EnablePanoramaHud), config.EnablePanoramaHud);
+            AppendConfigValue(stringBuilder, nameof(config.HudBanWarning), config.HudBanWarning);
             File.WriteAllText(filePath, stringBuilder.ToString());
         }    
         private void AppendConfigValue(StringBuilder stringBuilder, string key, object value)
@@ -157,12 +152,14 @@ namespace CheckCheatsPlugin
 			AddCommand("css_checkreload", "Reload config config.yml", ReloadConfigCommand);
             RegisterEventHandler<EventPlayerDisconnect>(OnPlayerDisconnect);
             RegisterListener<Listeners.OnMapEnd>(OnMapEnd);
+            RegisterHud();
         }
 
         public override void Unload(bool hotReload)
         {
+            ResetHud();
             _checks.Clear();
-            _contactAdmins.Clear();
+            _reviews.Clear();
             _successNotices.Clear();
             StopCheckTimer();
         }
@@ -170,23 +167,20 @@ namespace CheckCheatsPlugin
         [RequiresPermissions("@admin/uncheck")]        
         private void AdminUncheckCommand(CCSPlayerController? caller, CommandInfo info)
         {
-            if (caller == null) return;
-
-            var playerSelectMenu = new ChatMenu("Select a player to stop checking");
-            foreach (var player in Utilities.GetPlayers())
-            {
-                string playerName = player.PlayerName;
-                playerSelectMenu.AddMenuOption(playerName, (admin, option) => UncheckPlayer(player));
-            }
-            MenuManager.OpenChatMenu(caller, playerSelectMenu); 
+            if (caller is not null) OpenAdmin(caller, true);
         }
         private void UncheckPlayer(CCSPlayerController player)
         {
             if (!player.IsValid) return;
 
             uint handle = player.EntityHandle.Raw;
-            _checks.Remove(handle);
-            _contactAdmins.Remove(handle);
+            ForgetReview(handle);
+            if (DrawNotice(player, CompletedNotice))
+            {
+                _successNotices[handle] = new SuccessNotice(player, CompletedNotice, Server.TickedTime, Panorama: true);
+                EnsureCheckTimer();
+                return;
+            }
             string message = _config.SuccessMessage;
 
             // CS2 can replace a one-shot notice with its own HUD. Refresh during the first two
@@ -199,15 +193,7 @@ namespace CheckCheatsPlugin
         [RequiresPermissions("@admin/check")]
         private void AdminCheckCommand(CCSPlayerController? caller, CommandInfo info)
         {
-            if (caller == null) return;
-
-            var playerSelectMenu = new ChatMenu("Select a player to check");
-            foreach (var player in Utilities.GetPlayers())
-            {
-                string playerName = player.PlayerName;
-                playerSelectMenu.AddMenuOption(playerName, (admin, option) => CheckPlayer(player, admin));
-            }
-            MenuManager.OpenChatMenu(caller, playerSelectMenu);
+            if (caller is not null) OpenAdmin(caller, false);
         }
         private HookResult OnPlayerDisconnect(EventPlayerDisconnect disconnectEvent, GameEventInfo info)
         {
@@ -215,16 +201,16 @@ namespace CheckCheatsPlugin
             if (player is null) return HookResult.Continue;
 
             uint handle = player.EntityHandle.Raw;
-            _checks.Remove(handle, out var check);
-            _contactAdmins.Remove(handle);
-            _successNotices.Remove(handle);
-            foreach (var entry in _contactAdmins)
+            _checks.TryGetValue(handle, out var check);
+            CloseAdmin(handle);
+            ForgetReview(handle);
+            if (_successNotices.Remove(handle, out var notice) && notice.Panorama) ClearPlayerHud(player);
+            foreach (var (target, review) in _reviews)
             {
-                if (entry.Value.EntityHandle.Raw != handle) continue;
+                if (Identity(review.Admin) != handle) continue;
 
                 // Nobody can receive this player's contact once the initiating admin leaves.
-                _contactAdmins.Remove(entry.Key);
-                _checks.Remove(entry.Key);
+                ForgetReview(target);
             }
 
             StopTimerIfIdle();
@@ -238,15 +224,18 @@ namespace CheckCheatsPlugin
         {
             if (!player.IsValid || !admin.IsValid) return;
 
+            uint handle = Identity(player);
+            if (_reviews.ContainsKey(handle)) return;
+
             player.ChangeTeam(CsTeam.Spectator);
-            uint handle = player.EntityHandle.Raw;
             int duration = _config.CheckDuration;
             _successNotices.Remove(handle);
-            var check = new CheckSession(player, player.SteamID, player.IsBot, Server.TickedTime + duration);
+            var check = new CheckSession(player, admin, player.SteamID, player.IsBot, Server.TickedTime + duration);
             _checks[handle] = check;
-            _contactAdmins[handle] = admin;
+            _reviews[handle] = check;
+            RefreshAdminMenus(handle);
             EnsureCheckTimer();
-            ShowCountdown(check, duration);
+            ShowCountdown(check, duration, true);
 
             string webhookUrl = _config.DiscordWebhookUrl;
             if (!_config.EnableDiscordLogging || string.IsNullOrEmpty(webhookUrl)) return;
@@ -262,27 +251,8 @@ namespace CheckCheatsPlugin
 
         private void PlayerContactCommand(CCSPlayerController? player, CommandInfo info)
         {
-            if (player is null || !player.IsValid) return;
-
-            string contact = info.ArgCount >= 2 ? info.GetArg(1).Trim() : string.Empty;
-            if (contact.Length == 0)
-            {
-                player.PrintToChat(ReplaceColorPlaceholders(_config.ErrorMessage));
-                return;
-            }
-
-            uint handle = player.EntityHandle.Raw;
-            _checks.Remove(handle);
-            StopTimerIfIdle();
-
-            // Let the last message expire without overwriting another plugin's HUD.
-            if (_contactAdmins.TryGetValue(handle, out var admin) && admin.IsValid)
-            {
-                string message = _config.AdminMessageFormat
-                    .Replace("{PlayerName}", player.PlayerName)
-                    .Replace("{DiscordContact}", contact);
-                admin.PrintToChat(ReplaceColorPlaceholders(message));
-            }
+            if (player is { IsValid: true })
+                SubmitContact(player, string.Join(" ", Enumerable.Range(1, Math.Max(0, info.ArgCount - 1)).Select(info.GetArg)));
         }
 
         private void BanPlayer(CheckSession check)
@@ -290,14 +260,6 @@ namespace CheckCheatsPlugin
             if (check.IsBot || check.SteamId == 0) return;
             string banCommand = string.Format(_config.BanCommand, check.SteamId, _config.BanReason);
             Server.ExecuteCommand(banCommand);
-        }
-
-        private void ShowCountdown(CheckSession check, int remaining)
-        {
-            check.LastShown = remaining;
-            string message = _config.CountdownMessageFormat.Replace("{remainingTime}", remaining.ToString());
-            // Overlap consecutive updates to cover game-frame and network jitter.
-            check.Player.PrintToCenterHtml(message, 2);
         }
 
         private void ProcessChecks()
@@ -314,8 +276,7 @@ namespace CheckCheatsPlugin
 
                     if (now >= check.Deadline)
                     {
-                        _checks.Remove(handle);
-                        _contactAdmins.Remove(handle);
+                        ForgetReview(handle);
                         if (check.Player.IsValid) BanPlayer(check);
                         continue;
                     }
@@ -325,8 +286,7 @@ namespace CheckCheatsPlugin
 
                     if (!check.Player.IsValid)
                     {
-                        _checks.Remove(handle);
-                        _contactAdmins.Remove(handle);
+                        ForgetReview(handle);
                         continue;
                     }
 
@@ -336,6 +296,13 @@ namespace CheckCheatsPlugin
                 // Dictionary.Remove preserves its enumerator on the plugin's .NET runtime.
                 foreach (var (handle, notice) in _successNotices)
                 {
+                    if (notice.Panorama)
+                    {
+                        if (notice.Player.IsValid && now < notice.StartedAt + 3) continue;
+                        ClearPlayerHud(notice.Player);
+                        _successNotices.Remove(handle);
+                        continue;
+                    }
                     if (now < notice.NextRefreshAt) continue;
 
                     if (!notice.Player.IsValid || now >= notice.LastRefreshAt + 1)
@@ -362,8 +329,9 @@ namespace CheckCheatsPlugin
 
         private void OnMapEnd()
         {
+            ResetHud();
             _checks.Clear();
-            _contactAdmins.Clear();
+            _reviews.Clear();
             _successNotices.Clear();
 
             // STOP_ON_MAPCHANGE delegates native removal to CounterStrikeSharp.
@@ -402,7 +370,10 @@ namespace CheckCheatsPlugin
             {
                 try
                 {
+                    bool wasEnabled = _config.EnablePanoramaHud;
                     LoadConfig();
+                    if (!_config.EnablePanoramaHud && wasEnabled) ResetHud();
+                    else if (_config.EnablePanoramaHud) RestorePlayerHud();
                     Console.WriteLine("[CheckCheatsPlugin] Configuration successfully reloaded.");
                 }
                 catch (Exception ex)
@@ -438,10 +409,12 @@ namespace CheckCheatsPlugin
             public string BanCommand { get; set; } = "mm_ban {0} 0 {1}";  
             public string BanReason { get; set; } = "Cheating"; 
             public int CheckDuration { get; set; } = 120; 
-            public string CountdownMessageFormat { get; set; } = "<font color='red' class='fontSize-l'>You are called for inspection. Provide your Discord. Remaining time: {remainingTime} seconds. Use !contact your_discord.</font>";
-            public string ErrorMessage { get; set; } = "[{Red}ADMIN{White}] Please specify your Discord. Use: {Green}!contact your_discord";
-            public string AdminMessageFormat { get; set; } = "[{Red}ADMIN{White}] Player {Yellow}{PlayerName} {White}provided their Discord: {Green}{DiscordContact}";
-            public string SuccessMessage { get; set; } = "<font color='green' class='fontSize-l'>You have successfully passed the inspection.</font>";
+            public string CountdownMessageFormat { get; set; } = "<font color='red' class='fontSize-l'>You’ve been called for a check. Send a username or link with !contact. Time left: {remainingTime}s.</font>";
+            public string ErrorMessage { get; set; } = "[{Red}ADMIN{White}] Add your username or meeting link after !contact.";
+            public string AdminMessageFormat { get; set; } = "[{Red}ADMIN{White}] Contact from {Yellow}{PlayerName}{White} · {Service} · {Green}{Contact}";
+            public string SuccessMessage { get; set; } = "<font color='green' class='fontSize-l'>Check complete.</font>";
+            public bool EnablePanoramaHud { get; set; }
+            public string HudBanWarning { get; set; } = "Leaving or missing the deadline results in a ban";
             public bool EnableDiscordLogging { get; set; } = true;
             public string DiscordWebhookUrl { get; set; } = "";
         }

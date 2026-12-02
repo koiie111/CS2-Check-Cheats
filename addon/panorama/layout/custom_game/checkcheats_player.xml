@@ -1,0 +1,25 @@
+<root>
+  <styles><include src="s2r://panorama/styles/custom_game/checkcheats.vcss_c" /></styles>
+  <Panel class="Outer" hittest="false">
+    <Panel id="player_card" class="Card PlayerCard" hittest="false">
+      <Panel class="PlayerHeader" hittest="false">
+        <Label id="player_title" class="PlayerTitle" text="{s:text}" hittest="false" />
+        <Label id="clock" class="Clock" text="{s:text}" hittest="false" />
+      </Panel>
+      <Panel class="Instructions" hittest="false">
+        <Label id="instruction" class="Instruction" text="{s:text}" hittest="false" />
+        <Label id="command" class="Command" text="{s:text}" hittest="false" />
+        <Panel class="ServiceRow" hittest="false">
+          <Button id="service_0" class="Button Service"><Label class="ButtonLabel" text="Telegram" hittest="false" /></Button>
+          <Button id="service_1" class="Button Service"><Label class="ButtonLabel" text="Discord" hittest="false" /></Button>
+          <Button id="service_2" class="Button Service"><Label class="ButtonLabel" text="Google Meet" hittest="false" /></Button>
+          <Button id="service_3" class="Button Service"><Label id="service_3_label" class="ButtonLabel" text="{s:text}" hittest="false" /></Button>
+          <Button id="service_4" class="Button Service"><Label id="service_4_label" class="ButtonLabel" text="{s:text}" hittest="false" /></Button>
+        </Panel>
+        <Label id="chat_hint" class="ChatHint Hidden" text="{s:text}" hittest="false" />
+        <Label id="warning" class="Warning" text="{s:text}" hittest="false" />
+        <Button id="release" class="Button Release Hidden"><Label id="release_label" class="ButtonLabel" text="{s:text}" hittest="false" /></Button>
+      </Panel>
+    </Panel>
+  </Panel>
+</root>
