@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
-using System.Text.Json;
 using Newtonsoft.Json;
 using System.Threading.Tasks;
 using System.Net.Http;
@@ -16,21 +15,36 @@ using CounterStrikeSharp.API.Modules.Commands;
 using CounterStrikeSharp.API.Modules.Entities;
 using CounterStrikeSharp.API.Modules.Utils;
 using YamlDotNet.Serialization;
-using YamlDotNet.Serialization.NamingConventions;
 
 namespace CheckCheatsPlugin
 {
     public class CheckCheatsPlugin : BasePlugin
     {
         public override string ModuleName => "[CheckCheats] by ABKAM";
-        public override string ModuleVersion => "1.0.3";
-        private Dictionary<CCSPlayerController, CSTimers.Timer> checkTimers = new Dictionary<CCSPlayerController, CSTimers.Timer>();
-        private Dictionary<CCSPlayerController, (string message, bool continueUpdating)> playerCenterMessages = new Dictionary<CCSPlayerController, (string message, bool continueUpdating)>();
-        private Dictionary<CCSPlayerController, bool> isCheckActive = new Dictionary<CCSPlayerController, bool>();
-        private Dictionary<CCSPlayerController, CSTimers.Timer> playerMessageTimers = new Dictionary<CCSPlayerController, CSTimers.Timer>();
-        private Dictionary<CCSPlayerController, CCSPlayerController> adminInitiatingCheck = new Dictionary<CCSPlayerController, CCSPlayerController>(); 
+        public override string ModuleVersion => "1.0.4";
+        private sealed record CheckSession(
+            CCSPlayerController Player, ulong SteamId, bool IsBot, double Deadline)
+        {
+            public int LastShown { get; set; }
+        }
+
+        private sealed record SuccessNotice(CCSPlayerController Player, string Message, double StartedAt)
+        {
+            public double NextRefreshAt { get; set; } = StartedAt + SuccessRefreshInterval;
+            public double LastRefreshAt => StartedAt + 2;
+        }
+
+        private const double SuccessRefreshInterval = 0.25;
+        private const int ServerShutdownDisconnectReason = 1; // NETWORK_DISCONNECT_SHUTDOWN
+
+        private readonly Dictionary<uint, CheckSession> _checks = new();
+        private readonly Dictionary<uint, CCSPlayerController> _contactAdmins = new();
+        private readonly Dictionary<uint, SuccessNotice> _successNotices = new();
+        private readonly List<KeyValuePair<uint, CheckSession>> _timerBatch = new();
+        private CSTimers.Timer? _checkTimer;
+        private bool _processingChecks;
         private static readonly HttpClient _httpClient = new HttpClient();
-        private PluginConfig _config;
+        private PluginConfig _config = new();
 
         private void LoadConfig()
         {
@@ -44,7 +58,10 @@ namespace CheckCheatsPlugin
             {
                 string yamlConfig = File.ReadAllText(configFilePath);
                 var deserializer = new DeserializerBuilder().Build();
-                _config = deserializer.Deserialize<PluginConfig>(yamlConfig) ?? new PluginConfig();
+                var config = deserializer.Deserialize<PluginConfig>(yamlConfig) ?? new PluginConfig();
+                if (config.CheckDuration <= 0)
+                    throw new InvalidDataException("CheckDuration must be greater than zero.");
+                _config = config;
             }
         }
         private void SaveConfig(PluginConfig config, string filePath)
@@ -88,39 +105,44 @@ namespace CheckCheatsPlugin
             var valueStr = value?.ToString() ?? string.Empty;
             stringBuilder.AppendLine($"{key}: \"{EscapeMessage(valueStr)}\"");
         }
-        private async Task SendDiscordWebhookNotification(string webhookUrl, string playerName, string adminName, string playerSteamId64, string adminSteamId64)
+        private static async Task SendDiscordWebhookNotification(string webhookUrl, string playerName, string adminName, string playerSteamId64, string adminSteamId64)
         {
-            var embed = new
+            try
             {
-                title = $"Админ {adminName} вызвал игрока {playerName} на проверку",
-                color = 16777215, 
-                fields = new[]
+                var embed = new
                 {
-                    new
+                    title = $"Админ {adminName} вызвал игрока {playerName} на проверку",
+                    color = 16777215,
+                    fields = new[]
                     {
-                        name = "Игрок",
-                        value = $"[{playerName}]({await GetSteamProfileLinkAsync(playerSteamId64)})",
-                        inline = true
-                    },
-                    new
-                    {
-                        name = "Админ",
-                        value = $"[{adminName}]({await GetSteamProfileLinkAsync(adminSteamId64)})",
-                        inline = true
+                        new
+                        {
+                            name = "Игрок",
+                            value = $"[{playerName}](https://steamcommunity.com/profiles/{playerSteamId64})",
+                            inline = true
+                        },
+                        new
+                        {
+                            name = "Админ",
+                            value = $"[{adminName}](https://steamcommunity.com/profiles/{adminSteamId64})",
+                            inline = true
+                        }
                     }
-                }
-            };
-            var payload = new { embeds = new[] { embed } };
-            var jsonPayload = JsonConvert.SerializeObject(payload);
-            var content = new StringContent(jsonPayload, Encoding.UTF8, "application/json");
+                };
+                var payload = new { embeds = new[] { embed } };
+                var jsonPayload = JsonConvert.SerializeObject(payload);
+                using var content = new StringContent(jsonPayload, Encoding.UTF8, "application/json");
 
-            await _httpClient.PostAsync(webhookUrl, content);
+                using var response = await _httpClient.PostAsync(webhookUrl, content).ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode)
+                    Console.WriteLine($"[CheckCheatsPlugin] Discord webhook returned HTTP {(int)response.StatusCode}.");
+            }
+            catch (Exception ex)
+            {
+                // Transport exceptions can include the webhook URL and its token.
+                Console.WriteLine($"[CheckCheatsPlugin] Discord webhook failed ({ex.GetType().Name}).");
+            }
         }
-        static async Task<string> GetSteamProfileLinkAsync(string userId)
-        {
-            return await Task.FromResult($"https://steamcommunity.com/profiles/{userId}");
-        }
-
 
         private string EscapeMessage(string message)
         {
@@ -128,25 +150,23 @@ namespace CheckCheatsPlugin
         }           
         public override void Load(bool hotReload)
         {
+            LoadConfig();
             AddCommand("css_check", "Check a player for cheats", AdminCheckCommand);
             AddCommand("css_contact", "Send contact information", PlayerContactCommand);
             AddCommand("css_uncheck", "Stop checking a player", AdminUncheckCommand);
 			AddCommand("css_checkreload", "Reload config config.yml", ReloadConfigCommand);
             RegisterEventHandler<EventPlayerDisconnect>(OnPlayerDisconnect);
-            RegisterListener<Listeners.OnTick>(() =>
-            {
-                foreach (var kvp in playerCenterMessages)
-                {
-                    var player = kvp.Key;
-                    var (message, _) = kvp.Value;
-                    if (player != null && player.IsValid)
-                    {
-                        player.PrintToCenterHtml(message);
-                    }
-                }
-            });
-            LoadConfig();
-        }     
+            RegisterListener<Listeners.OnMapEnd>(OnMapEnd);
+        }
+
+        public override void Unload(bool hotReload)
+        {
+            _checks.Clear();
+            _contactAdmins.Clear();
+            _successNotices.Clear();
+            StopCheckTimer();
+        }
+
         [RequiresPermissions("@admin/uncheck")]        
         private void AdminUncheckCommand(CCSPlayerController? caller, CommandInfo info)
         {
@@ -160,27 +180,22 @@ namespace CheckCheatsPlugin
             }
             MenuManager.OpenChatMenu(caller, playerSelectMenu); 
         }
-        private void UncheckPlayer(CCSPlayerController playerToUncheck)
+        private void UncheckPlayer(CCSPlayerController player)
         {
-            if (playerMessageTimers.ContainsKey(playerToUncheck))
-            {
-                var timer = playerMessageTimers[playerToUncheck];
-                timer.Kill();
-                playerMessageTimers.Remove(playerToUncheck);
-            }
+            if (!player.IsValid) return;
 
-            isCheckActive[playerToUncheck] = false; 
+            uint handle = player.EntityHandle.Raw;
+            _checks.Remove(handle);
+            _contactAdmins.Remove(handle);
+            string message = _config.SuccessMessage;
 
-            string successMessage = _config.SuccessMessage;
-            playerCenterMessages[playerToUncheck] = (successMessage, true);
-
-            var messageRemovalTimer = AddTimer(3, () =>
-            {
-                playerCenterMessages.Remove(playerToUncheck);
-            });
-
-            playerMessageTimers[playerToUncheck] = messageRemovalTimer;
+            // CS2 can replace a one-shot notice with its own HUD. Refresh during the first two
+            // seconds and let the last one-second event expire naturally.
+            _successNotices[handle] = new SuccessNotice(player, message, Server.TickedTime);
+            EnsureCheckTimer();
+            player.PrintToCenterHtml(message, 1);
         }
+
         [RequiresPermissions("@admin/check")]
         private void AdminCheckCommand(CCSPlayerController? caller, CommandInfo info)
         {
@@ -190,146 +205,196 @@ namespace CheckCheatsPlugin
             foreach (var player in Utilities.GetPlayers())
             {
                 string playerName = player.PlayerName;
-                playerSelectMenu.AddMenuOption(playerName, async (admin, option) => await CheckPlayer(player, admin));
+                playerSelectMenu.AddMenuOption(playerName, (admin, option) => CheckPlayer(player, admin));
             }
             MenuManager.OpenChatMenu(caller, playerSelectMenu);
         }
         private HookResult OnPlayerDisconnect(EventPlayerDisconnect disconnectEvent, GameEventInfo info)
         {
-            if (disconnectEvent?.Userid != null && !disconnectEvent.Userid.IsBot)
+            var player = disconnectEvent.Userid;
+            if (player is null) return HookResult.Continue;
+
+            uint handle = player.EntityHandle.Raw;
+            _checks.Remove(handle, out var check);
+            _contactAdmins.Remove(handle);
+            _successNotices.Remove(handle);
+            foreach (var entry in _contactAdmins)
             {
-                if (isCheckActive.TryGetValue(disconnectEvent.Userid, out var isActive) && isActive)
-                {
-                    BanPlayer(disconnectEvent.Userid);
-                }
-        
-                isCheckActive.Remove(disconnectEvent.Userid); 
+                if (entry.Value.EntityHandle.Raw != handle) continue;
+
+                // Nobody can receive this player's contact once the initiating admin leaves.
+                _contactAdmins.Remove(entry.Key);
+                _checks.Remove(entry.Key);
             }
 
+            StopTimerIfIdle();
+            // A map transition can fire player_disconnect before OnMapEnd.
+            if (check != null && disconnectEvent.Reason != ServerShutdownDisconnectReason)
+                BanPlayer(check);
             return HookResult.Continue;
         }
-        private async Task CheckPlayer(CCSPlayerController playerToCheck, CCSPlayerController admin)
+
+        private void CheckPlayer(CCSPlayerController player, CCSPlayerController admin)
         {
-            playerToCheck.ChangeTeam(CsTeam.Spectator);
-            adminInitiatingCheck[playerToCheck] = admin;
-            int totalTime = _config.CheckDuration;
-            ShowCenterMessageWithCountdown(playerToCheck, totalTime);
+            if (!player.IsValid || !admin.IsValid) return;
 
-            var timer = AddTimer(totalTime, () =>
-            {
-                if (playerToCheck == null || !playerToCheck.IsValid)
-                {
-                    Console.WriteLine("Player is not valid or null. Exiting timer callback.");
-                    return;
-                } 
-                
-                BanPlayer(playerToCheck);
-                playerCenterMessages.Remove(playerToCheck);
-                playerMessageTimers.Remove(playerToCheck);
-            });
+            player.ChangeTeam(CsTeam.Spectator);
+            uint handle = player.EntityHandle.Raw;
+            int duration = _config.CheckDuration;
+            _successNotices.Remove(handle);
+            var check = new CheckSession(player, player.SteamID, player.IsBot, Server.TickedTime + duration);
+            _checks[handle] = check;
+            _contactAdmins[handle] = admin;
+            EnsureCheckTimer();
+            ShowCountdown(check, duration);
 
-            playerMessageTimers[playerToCheck] = timer;
-            if (_config.EnableDiscordLogging && !string.IsNullOrEmpty(_config.DiscordWebhookUrl))
-            {
-                var playerSteamId64 = playerToCheck.AuthorizedSteamID?.SteamId64.ToString();
-                var adminSteamId64 = admin.AuthorizedSteamID?.SteamId64.ToString();
+            string webhookUrl = _config.DiscordWebhookUrl;
+            if (!_config.EnableDiscordLogging || string.IsNullOrEmpty(webhookUrl)) return;
 
-                if (!string.IsNullOrEmpty(playerSteamId64) && !string.IsNullOrEmpty(adminSteamId64))
-                {
-                    await SendDiscordWebhookNotification(_config.DiscordWebhookUrl, playerToCheck.PlayerName,
-                        admin.PlayerName, playerSteamId64, adminSteamId64);
-                }
-            }
+            string? playerSteamId = player.AuthorizedSteamID?.SteamId64.ToString();
+            string? adminSteamId = admin.AuthorizedSteamID?.SteamId64.ToString();
+            if (string.IsNullOrEmpty(playerSteamId) || string.IsNullOrEmpty(adminSteamId)) return;
+
+            string playerName = player.PlayerName;
+            string adminName = admin.PlayerName;
+            _ = Task.Run(() => SendDiscordWebhookNotification(webhookUrl, playerName, adminName, playerSteamId, adminSteamId));
         }
+
         private void PlayerContactCommand(CCSPlayerController? player, CommandInfo info)
         {
-			if (player == null) return;
+            if (player is null || !player.IsValid) return;
 
-            if (info.ArgCount < 2)
+            string contact = info.ArgCount >= 2 ? info.GetArg(1).Trim() : string.Empty;
+            if (contact.Length == 0)
             {
-                string errorMessage = ReplaceColorPlaceholders(_config.ErrorMessage);
-                player.PrintToChat(errorMessage);
+                player.PrintToChat(ReplaceColorPlaceholders(_config.ErrorMessage));
                 return;
             }
 
-            string discordContact = info.GetArg(1);
+            uint handle = player.EntityHandle.Raw;
+            _checks.Remove(handle);
+            StopTimerIfIdle();
 
-            if (adminInitiatingCheck.TryGetValue(player, out var admin))
+            // Let the last message expire without overwriting another plugin's HUD.
+            if (_contactAdmins.TryGetValue(handle, out var admin) && admin.IsValid)
             {
                 string message = _config.AdminMessageFormat
-                                .Replace("{PlayerName}", player.PlayerName)
-                                .Replace("{DiscordContact}", discordContact);
-                message = ReplaceColorPlaceholders(message);
-                admin.PrintToChat(message);
+                    .Replace("{PlayerName}", player.PlayerName)
+                    .Replace("{DiscordContact}", contact);
+                admin.PrintToChat(ReplaceColorPlaceholders(message));
             }
-            if (playerMessageTimers.TryGetValue(player, out var timer))
-            {
-                timer.Kill();
-                playerMessageTimers.Remove(player);
-                isCheckActive[player] = false; 
-            }
-
-            if (playerCenterMessages.TryGetValue(player, out var messageInfo))
-            {
-                playerCenterMessages[player] = (messageInfo.message, false); 
-            }
-
         }
-        private void BanPlayer(CCSPlayerController player)
+
+        private void BanPlayer(CheckSession check)
         {
-            string banCommand = string.Format(_config.BanCommand, player.SteamID, _config.BanReason);
+            if (check.IsBot || check.SteamId == 0) return;
+            string banCommand = string.Format(_config.BanCommand, check.SteamId, _config.BanReason);
             Server.ExecuteCommand(banCommand);
         }
-        private void ShowCenterMessageWithCountdown(CCSPlayerController player, int totalTime)
+
+        private void ShowCountdown(CheckSession check, int remaining)
         {
-            if (playerMessageTimers.TryGetValue(player, out var existingTimer))
-            {
-                existingTimer.Kill();
-                playerMessageTimers.Remove(player);
-            }
-
-            int remainingTime = totalTime;
-            isCheckActive[player] = true;
-
-            CSTimers.Timer? messageTimer = null; 
-            messageTimer = AddTimer(1, () =>
-            {
-                if (!isCheckActive.ContainsKey(player) || !playerMessageTimers.ContainsKey(player))
-                {
-                    return;
-                }
-                if (!isCheckActive[player] || messageTimer == null)
-                {
-                    if (messageTimer != null)
-                    {
-                        messageTimer.Kill();
-                        playerMessageTimers.Remove(player);
-                    }
-                    playerCenterMessages[player] = (playerCenterMessages[player].message, false);
-                    return;
-                }
-
-                if (remainingTime <= 0)
-                {
-                    playerCenterMessages[player] = (playerCenterMessages[player].message, false);
-                    isCheckActive[player] = false;
-                    if (messageTimer != null)
-                    {
-                        messageTimer.Kill();
-                        playerMessageTimers.Remove(player);
-                    }
-                    return;
-                }
-
-                remainingTime--;
-                string message = _config.CountdownMessageFormat
-                                .Replace("{remainingTime}", remainingTime.ToString());
-
-                playerCenterMessages[player] = (message, true);
-            }, CSTimers.TimerFlags.REPEAT);
-
-            playerMessageTimers[player] = messageTimer;
+            check.LastShown = remaining;
+            string message = _config.CountdownMessageFormat.Replace("{remainingTime}", remaining.ToString());
+            // Overlap consecutive updates to cover game-frame and network jitter.
+            check.Player.PrintToCenterHtml(message, 2);
         }
+
+        private void ProcessChecks()
+        {
+            double now = Server.TickedTime;
+            _processingChecks = true;
+            try
+            {
+                // Engine calls can cause a disconnect while this callback is still on the stack.
+                _timerBatch.AddRange(_checks);
+                foreach (var (handle, check) in _timerBatch)
+                {
+                    if (!_checks.TryGetValue(handle, out var current) || !ReferenceEquals(current, check)) continue;
+
+                    if (now >= check.Deadline)
+                    {
+                        _checks.Remove(handle);
+                        _contactAdmins.Remove(handle);
+                        if (check.Player.IsValid) BanPlayer(check);
+                        continue;
+                    }
+
+                    int remaining = (int)Math.Ceiling(check.Deadline - now);
+                    if (remaining == check.LastShown) continue;
+
+                    if (!check.Player.IsValid)
+                    {
+                        _checks.Remove(handle);
+                        _contactAdmins.Remove(handle);
+                        continue;
+                    }
+
+                    ShowCountdown(check, remaining);
+                }
+
+                // Dictionary.Remove preserves its enumerator on the plugin's .NET runtime.
+                foreach (var (handle, notice) in _successNotices)
+                {
+                    if (now < notice.NextRefreshAt) continue;
+
+                    if (!notice.Player.IsValid || now >= notice.LastRefreshAt + 1)
+                    {
+                        _successNotices.Remove(handle);
+                        continue;
+                    }
+
+                    if (now >= notice.LastRefreshAt)
+                        _successNotices.Remove(handle);
+                    else
+                        notice.NextRefreshAt = Math.Min(now + SuccessRefreshInterval, notice.LastRefreshAt);
+
+                    notice.Player.PrintToCenterHtml(notice.Message, 1);
+                }
+            }
+            finally
+            {
+                _timerBatch.Clear();
+                _processingChecks = false;
+                StopTimerIfIdle();
+            }
+        }
+
+        private void OnMapEnd()
+        {
+            _checks.Clear();
+            _contactAdmins.Clear();
+            _successNotices.Clear();
+
+            // STOP_ON_MAPCHANGE delegates native removal to CounterStrikeSharp.
+            if (_checkTimer is { } timer)
+            {
+                _checkTimer = null;
+                Timers.Remove(timer);
+            }
+        }
+
+        private void EnsureCheckTimer()
+        {
+            _checkTimer ??= AddTimer(0.1f, ProcessChecks, CSTimers.TimerFlags.REPEAT | CSTimers.TimerFlags.STOP_ON_MAPCHANGE);
+        }
+
+        private void StopTimerIfIdle()
+        {
+            if (!_processingChecks && _checks.Count == 0 && _successNotices.Count == 0)
+                StopCheckTimer();
+        }
+
+        private void StopCheckTimer()
+        {
+            var timer = _checkTimer;
+            if (timer is null) return;
+
+            _checkTimer = null;
+            Timers.Remove(timer);
+            timer.Kill();
+        }
+
         [CommandHelper(minArgs: 0, usage: "Перезагружает конфигурационный файл Config.yml", whoCanExecute: CommandUsage.SERVER_ONLY)]
         public void ReloadConfigCommand(CCSPlayerController? player, CommandInfo command)
         {
@@ -360,7 +425,7 @@ namespace CheckCheatsPlugin
                     string pattern = $"{{{field.Name}}}";
                     if (message.Contains(pattern, StringComparison.OrdinalIgnoreCase))
                     {
-                        modifiedValue = modifiedValue.Replace(pattern, field.GetValue(null).ToString(), StringComparison.OrdinalIgnoreCase);
+                        modifiedValue = modifiedValue.Replace(pattern, field.GetValue(null)?.ToString(), StringComparison.OrdinalIgnoreCase);
                     }
                 }
                 return modifiedValue;
